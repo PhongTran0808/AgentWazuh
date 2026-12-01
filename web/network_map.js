@@ -494,11 +494,15 @@ function renderVisNetwork(devices, wazuhHost) {
             nodeObj.x = pos.x;
             nodeObj.y = pos.y;
         } else if (isZoneMode) {
-            // Accurate Subnet/Role Zone Layout: DMZ (10.10.30.x / web / server) vs LAN (10.10.10.x / win / pc)
+            // Accurate Subnet/Role Zone Layout: Perimeter (Firewall) | DMZ (10.10.30.x / web / server) | LAN (10.10.10.x / win / pc)
             const nameLower = (dev.name || "").toLowerCase();
             const typeLower = (dev.type || "").toLowerCase();
-            const isDmz = /^10\.10\.30\./.test(dev.ip || "") || nameLower.includes("web") || nameLower.includes("dmz") || typeLower.includes("server") || nameLower.includes("srv");
-            if (isDmz) {
+            const isFirewall = typeLower === "firewall" || nameLower.includes("fgt") || nameLower.includes("fortigate");
+            const isDmz = !isFirewall && (/^10\.10\.30\./.test(dev.ip || "") || nameLower.includes("web") || nameLower.includes("dmz") || typeLower.includes("server") || nameLower.includes("srv"));
+            if (isFirewall) {
+                nodeObj.x = -190;
+                nodeObj.y = -20;
+            } else if (isDmz) {
                 nodeObj.x = 95;
                 nodeObj.y = -20 + (dmzIdx * 130);
                 dmzIdx++;
@@ -529,7 +533,11 @@ function renderVisNetwork(devices, wazuhHost) {
             smooth: false,
             font: { size: 0 },
             arrows: { to: { enabled: dev.badge === "UNDER_ATTACK" } },
-            title: isThreat ? `Cảnh báo trên ${dev.name} (${dev.ip})` : `Wazuh Agent #${dev.agent_id || "N/A"}`
+            title: isThreat
+                ? `Cảnh báo trên ${dev.name} (${dev.ip})`
+                : dev.source === "fortigate_syslog"
+                    ? `Syslog UDP 514 → Wazuh SIEM (${dev.ip})`
+                    : `Wazuh Agent #${dev.agent_id || "N/A"}`
         });
     });
 

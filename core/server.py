@@ -2661,6 +2661,45 @@ def _get_security_map_devices() -> List[Dict[str, Any]]:
         })
         seen_ips.add(display_ip)
 
+    # 3. Thêm Perimeter Firewall (FGT-SOC) giám sát qua Syslog UDP 514 (không dùng Wazuh Agent)
+    fgt_dev = next(
+        (d for d in known_devices_ip_dict.values()
+         if d.get("id") == "dev_fgt_soc" or d.get("role") == "primary_firewall"),
+        None,
+    )
+    if fgt_dev and active_agents:
+        fgt_ip = fgt_dev.get("ip", "10.10.40.1")
+        fgt_name = fgt_dev.get("name", "FGT-SOC")
+        if fgt_ip not in seen_ips:
+            fgt_health = {"status": "online", "score": 100, "last_seen_seconds": 0}
+            fgt_risk = _compute_risk_score(fgt_ip, "syslog", fgt_name, alerts, fgt_dev.get("criticality", 5))
+            fgt_incident = _get_device_incident(fgt_ip, "syslog", fgt_name, incident_groups)
+            if fgt_incident:
+                fgt_risk["raw_device_risk"] = fgt_risk.get("risk", 0)
+                fgt_risk["risk"] = fgt_incident.get("priority_score", fgt_risk.get("risk", 0))
+                fgt_risk["alert_count"] = fgt_incident.get("alert_count", fgt_risk.get("alert_count", 0))
+                fgt_risk["breakdown"] = fgt_incident.get("breakdown", fgt_risk.get("breakdown", {}))
+            fgt_badge = _get_device_badge(fgt_health, fgt_risk)
+            fgt_top_alert = _get_top_alert_for_device(fgt_ip, "syslog", fgt_name, alerts)
+
+            result.append({
+                "id": fgt_dev.get("id", "dev_fgt_soc"),
+                "name": fgt_name,
+                "ip": fgt_ip,
+                "type": "firewall",
+                "os": fgt_dev.get("os", "FortiOS 7.0.9 (Syslog)"),
+                "agent_id": "syslog",
+                "agent_status": "active",
+                "health": fgt_health,
+                "risk": fgt_risk,
+                "incident": _incident_map_summary(fgt_incident),
+                "badge": fgt_badge,
+                "top_alert": fgt_top_alert,
+                "verified": True,
+                "source": "fortigate_syslog"
+            })
+            seen_ips.add(fgt_ip)
+
     return result
 
 

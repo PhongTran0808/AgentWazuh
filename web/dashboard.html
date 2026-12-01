@@ -177,8 +177,12 @@
             <section class="panel panel--grow">
                 <header class="panel__head">
                     <div>
-                        <h2 class="panel__title"><i class="fa-solid fa-layer-group"></i> Nhóm sự cố tương quan · 24h</h2>
-                        <p class="panel__subtitle">Ưu tiên incident đã gom nhóm; chuyển sang Alert thô khi cần xem từng log.</p>
+                        <h2 class="panel__title">
+                            <i class="fa-solid fa-layer-group"></i>
+                            <span id="incidents-panel-title">Nhóm sự cố tương quan · 24h</span>
+                            <span id="storage-tier-badge" class="storage-badge" title="Đang kiểm tra kết nối TimescaleDB + Redis...">TSDB + Redis</span>
+                        </h2>
+                        <p class="panel__subtitle">Ưu tiên incident đã gom nhóm; tra cứu linh hoạt lịch sử sự cố dài hạn từ TimescaleDB.</p>
                     </div>
                     <div class="panel__tools">
                         <div class="mode-toggle" role="group" aria-label="Chế độ hiển thị cảnh báo">
@@ -194,6 +198,50 @@
                         </button>
                     </div>
                 </header>
+                <div id="incident-timeline-bar" class="timeline-bar" aria-label="Bộ lọc thời gian tra cứu nhóm sự cố">
+                    <div class="timeline-presets" role="group" aria-label="Mốc thời gian nhanh">
+                        <button type="button" class="timeline-pill active" data-range="24h">24h</button>
+                        <button type="button" class="timeline-pill" data-range="48h">2 ngày</button>
+                        <button type="button" class="timeline-pill" data-range="72h">3 ngày</button>
+                        <button type="button" class="timeline-pill" data-range="7d">7 ngày</button>
+                        <button type="button" class="timeline-pill" data-range="30d">30 ngày</button>
+                        <button type="button" class="timeline-pill" data-range="all">Tất cả</button>
+                        <button type="button" class="timeline-pill" data-range="custom">
+                            <i class="fa-regular fa-calendar-days"></i> Tùy chọn
+                        </button>
+                    </div>
+                    <div class="timeline-filters">
+                        <div class="timeline-search-wrap">
+                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <input type="text" id="incident-search-input" class="input timeline-search-input"
+                                   placeholder="Tìm Incident ID, entity, IP, MITRE..." aria-label="Tìm nhóm sự cố">
+                        </div>
+                        <select id="incident-min-priority" class="input timeline-priority-select" aria-label="Lọc mức độ ưu tiên">
+                            <option value="">Tất cả mức độ</option>
+                            <option value="30">Priority ≥ 30 (Medium+)</option>
+                            <option value="50">Priority ≥ 50 (High+)</option>
+                            <option value="80">Priority ≥ 80 (Critical)</option>
+                        </select>
+                        <button type="button" id="btn-refresh-timeline" class="btn btn--ghost btn--sm" title="Tra cứu lại">
+                            <i class="fa-solid fa-rotate"></i>
+                        </button>
+                    </div>
+                    <div id="incident-custom-range" class="timeline-custom hidden">
+                        <label class="timeline-dt-label">
+                            <span>Từ</span>
+                            <input type="datetime-local" id="incident-start-time" class="input timeline-dt-input">
+                        </label>
+                        <label class="timeline-dt-label">
+                            <span>Đến</span>
+                            <input type="datetime-local" id="incident-end-time" class="input timeline-dt-input">
+                        </label>
+                        <button type="button" id="btn-apply-custom-range" class="btn btn--primary btn--sm">
+                            <i class="fa-solid fa-filter"></i> Tra cứu
+                        </button>
+                        <button type="button" id="btn-reset-timeline" class="btn btn--ghost btn--sm">Mặc định 24h</button>
+                    </div>
+                    <div id="incident-timeline-meta" class="timeline-meta">Đang tải dữ liệu sự cố…</div>
+                </div>
                 <div id="alerts-list" class="alerts-feed">
                     <div class="loading-state">Đang tải danh sách cảnh báo từ Wazuh…</div>
                 </div>

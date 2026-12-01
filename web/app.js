@@ -366,6 +366,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     let currentViewMode = "group"; // "single" = raw alerts, "group" = correlated incidents
+    const incidentTimelineState = {
+        range: "24h",
+        startTime: "",
+        endTime: "",
+        q: "",
+        minPriority: ""
+    };
 
     function escapeHtml(str) {
         return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
@@ -569,7 +576,139 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const btnViewModeSingle = document.getElementById("view-mode-single");
     const btnViewModeGroup = document.getElementById("view-mode-group");
-    
+    const incidentTimelineBar = document.getElementById("incident-timeline-bar");
+    const incidentsPanelTitle = document.getElementById("incidents-panel-title");
+    const storageTierBadge = document.getElementById("storage-tier-badge");
+    const incidentTimelineMeta = document.getElementById("incident-timeline-meta");
+    const incidentCustomRange = document.getElementById("incident-custom-range");
+    const incidentStartInput = document.getElementById("incident-start-time");
+    const incidentEndInput = document.getElementById("incident-end-time");
+    const incidentSearchInput = document.getElementById("incident-search-input");
+    const incidentPrioritySelect = document.getElementById("incident-min-priority");
+    const btnApplyCustomRange = document.getElementById("btn-apply-custom-range");
+    const btnResetTimeline = document.getElementById("btn-reset-timeline");
+    const btnRefreshTimeline = document.getElementById("btn-refresh-timeline");
+
+    function updateTimelineUIState() {
+        document.querySelectorAll(".timeline-pill[data-range]").forEach(btn => {
+            const active = btn.getAttribute("data-range") === incidentTimelineState.range;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        if (incidentCustomRange) {
+            incidentCustomRange.classList.toggle("hidden", incidentTimelineState.range !== "custom");
+        }
+        if (incidentTimelineBar) {
+            incidentTimelineBar.classList.toggle("hidden", currentViewMode !== "group");
+        }
+    }
+
+    window.setIncidentTimelineRange = function(rangeKey, autoFetch = true) {
+        incidentTimelineState.range = rangeKey || "24h";
+        if (rangeKey !== "custom") {
+            incidentTimelineState.startTime = "";
+            incidentTimelineState.endTime = "";
+        } else if (incidentStartInput && incidentEndInput && (!incidentStartInput.value || !incidentEndInput.value)) {
+            const now = new Date();
+            const threeDaysAgo = new Date(now.getTime() - 72 * 3600 * 1000);
+            const toLocalInput = (dt) => {
+                const off = dt.getTimezoneOffset() * 60000;
+                return new Date(dt.getTime() - off).toISOString().slice(0, 16);
+            };
+            if (!incidentStartInput.value) incidentStartInput.value = toLocalInput(threeDaysAgo);
+            if (!incidentEndInput.value) incidentEndInput.value = toLocalInput(now);
+        }
+        updateTimelineUIState();
+        if (autoFetch && (rangeKey !== "custom" || (incidentTimelineState.startTime && incidentTimelineState.endTime))) {
+            fetchLiveAlerts();
+        }
+    };
+
+    document.querySelectorAll(".timeline-pill[data-range]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            const targetRange = btn.getAttribute("data-range") || "24h";
+            if (targetRange === "custom") {
+                window.setIncidentTimelineRange("custom", false);
+                return;
+            }
+            window.setIncidentTimelineRange(targetRange, true);
+        });
+    });
+
+    if (btnApplyCustomRange) {
+        btnApplyCustomRange.addEventListener("click", () => {
+            const s = incidentStartInput?.value || "";
+            const e = incidentEndInput?.value || "";
+            if (s && e && new Date(s) > new Date(e)) {
+                if (incidentTimelineMeta) {
+                    incidentTimelineMeta.innerHTML = '<span style="color:var(--critical);">Thời gian bắt đầu phải nhỏ hơn thời gian kết thúc.</span>';
+                }
+                return;
+            }
+            incidentTimelineState.range = "custom";
+            incidentTimelineState.startTime = s;
+            incidentTimelineState.endTime = e;
+            updateTimelineUIState();
+            fetchLiveAlerts();
+        });
+    }
+
+    if (btnResetTimeline) {
+        btnResetTimeline.addEventListener("click", () => {
+            if (incidentSearchInput) incidentSearchInput.value = "";
+            if (incidentPrioritySelect) incidentPrioritySelect.value = "";
+            incidentTimelineState.q = "";
+            incidentTimelineState.minPriority = "";
+            window.setIncidentTimelineRange("24h", true);
+        });
+    }
+
+    if (btnRefreshTimeline) {
+        btnRefreshTimeline.addEventListener("click", () => fetchLiveAlerts());
+    }
+
+    let searchDebounceTimer = null;
+    if (incidentSearchInput) {
+        incidentSearchInput.addEventListener("input", () => {
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = setTimeout(() => {
+                incidentTimelineState.q = incidentSearchInput.value.trim();
+                fetchLiveAlerts();
+            }, 300);
+        });
+    }
+
+    if (incidentPrioritySelect) {
+        incidentPrioritySelect.addEventListener("change", () => {
+            incidentTimelineState.minPriority = incidentPrioritySelect.value;
+            fetchLiveAlerts();
+        });
+    }
+
+    async function loadStorageHealth() {
+        if (!storageTierBadge) return;
+        try {
+            const res = await fetch("/api/system/storage/health", { credentials: "same-origin" });
+            if (!res.ok) return;
+            const info = await res.json();
+            const ts = info.timescaledb || {};
+            const rd = info.redis || {};
+            if (ts.connected && rd.connected) {
+                storageTierBadge.className = "storage-badge storage-badge--ok";
+                storageTierBadge.textContent = "TimescaleDB + Redis";
+                storageTierBadge.title = `TimescaleDB ${ts.timescaledb_version || ""} (${ts.incidents_count ?? 0} sự cố, ${ts.alerts_count ?? 0} alerts) · Redis ${rd.redis_version || ""}`;
+            } else if (ts.connected) {
+                storageTierBadge.className = "storage-badge storage-badge--ok";
+                storageTierBadge.textContent = "TimescaleDB";
+                storageTierBadge.title = `TimescaleDB đang hoạt động (${ts.incidents_count ?? 0} sự cố). Redis chưa kết nối.`;
+            } else {
+                storageTierBadge.className = "storage-badge storage-badge--warn";
+                storageTierBadge.textContent = "Cache dự phòng";
+                storageTierBadge.title = `Chưa kết nối TimescaleDB/Redis: ${ts.error || rd.error || "fallback mode"}`;
+            }
+        } catch (_) {}
+    }
+
     if (btnViewModeSingle && btnViewModeGroup) {
         btnViewModeSingle.addEventListener("click", () => {
             currentViewMode = "single";
@@ -577,6 +716,8 @@ document.addEventListener("DOMContentLoaded", () => {
             btnViewModeGroup.classList.remove("active");
             btnViewModeSingle.setAttribute("aria-pressed", "true");
             btnViewModeGroup.setAttribute("aria-pressed", "false");
+            if (incidentsPanelTitle) incidentsPanelTitle.textContent = "Danh sách Alert thô";
+            updateTimelineUIState();
             fetchLiveAlerts();
         });
         
@@ -586,6 +727,7 @@ document.addEventListener("DOMContentLoaded", () => {
             btnViewModeSingle.classList.remove("active");
             btnViewModeGroup.setAttribute("aria-pressed", "true");
             btnViewModeSingle.setAttribute("aria-pressed", "false");
+            updateTimelineUIState();
             fetchLiveAlerts();
         });
     }
@@ -928,9 +1070,21 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    function buildCorrelatedEndpointUrl() {
+        const params = new URLSearchParams();
+        params.set("range", incidentTimelineState.range || "24h");
+        if (incidentTimelineState.range === "custom") {
+            if (incidentTimelineState.startTime) params.set("start_time", incidentTimelineState.startTime);
+            if (incidentTimelineState.endTime) params.set("end_time", incidentTimelineState.endTime);
+        }
+        if (incidentTimelineState.q) params.set("q", incidentTimelineState.q);
+        if (incidentTimelineState.minPriority) params.set("min_priority", incidentTimelineState.minPriority);
+        return `/api/wazuh/alerts/correlated?${params.toString()}`;
+    }
+
     async function fetchLiveAlerts() {
         try {
-            const endpoint = currentViewMode === "group" ? "/api/wazuh/alerts/correlated" : "/api/wazuh/alerts";
+            const endpoint = currentViewMode === "group" ? buildCorrelatedEndpointUrl() : "/api/wazuh/alerts";
             const res = await fetch(endpoint, { credentials: "same-origin" });
             if (res.status === 401) {
                 resetGlobalState();
@@ -943,7 +1097,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 throw new Error(data.detail || data.message || `Backend HTTP ${res.status}`);
             }
             if (currentViewMode === "group") {
-                renderIncidentGroupsList(data.groups || []);
+                const winLabel = data.window_label || "24h";
+                if (incidentsPanelTitle) {
+                    incidentsPanelTitle.textContent = `Nhóm sự cố tương quan · ${winLabel}`;
+                }
+                if (incidentTimelineMeta) {
+                    const archivedNote = typeof data.total_archived_count === "number"
+                        ? `Tổng lưu trữ TimescaleDB: ${data.total_archived_count} nhóm`
+                        : "";
+                    const srcNote = data.storage_backend ? ` · ${data.storage_backend}` : "";
+                    incidentTimelineMeta.innerHTML = `<span>Hiển thị <b>${data.count ?? (data.groups || []).length}</b> nhóm sự cố (${escapeHtml(winLabel)})</span><span>${escapeHtml(archivedNote + srcNote)}</span>`;
+                }
+                renderIncidentGroupsList(data.groups || [], data);
             } else {
                 renderAlertsList(data.alerts || []);
             }
@@ -951,10 +1116,9 @@ document.addEventListener("DOMContentLoaded", () => {
             console.error("Không tải được danh sách cảnh báo:", err);
             const errorHtml = `
                 <div class="inline-alert danger">
-                    <i class="fa-solid fa-plug-circle-xmark"></i> Không tải được danh sách cảnh báo. Đang thử kết nối lại...
+                    <i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(err.message || "Không tải được danh sách cảnh báo. Đang thử kết nối lại...")}
                 </div>
             `;
-            // Only update if it's not already showing the error to avoid flicker
             if (!alertsList.innerHTML.includes("Không tải được danh sách cảnh báo")) {
                 alertsList.innerHTML = errorHtml;
             }
@@ -1054,19 +1218,58 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    function renderIncidentGroupsList(groups) {
+    function formatLocalDateTime(tsVal) {
+        if (!tsVal && tsVal !== 0) return "--/-- --:--:--";
+        try {
+            let d;
+            if (typeof tsVal === "number") {
+                d = new Date(tsVal > 1e11 ? tsVal : tsVal * 1000);
+            } else {
+                let str = String(tsVal).trim().replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+                if (!str.endsWith("Z") && !str.includes("+") && !str.includes("-", 10)) {
+                    str += "Z";
+                }
+                d = new Date(str);
+            }
+            if (isNaN(d.getTime())) {
+                return formatLocalTime(tsVal);
+            }
+            return d.toLocaleString("vi-VN", {
+                day: "2-digit",
+                month: "2-digit",
+                hour12: false,
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit"
+            });
+        } catch (e) {
+            return formatLocalTime(tsVal);
+        }
+    }
+
+    function renderIncidentGroupsList(groups, meta = {}) {
         alertsList.innerHTML = "";
         if (!groups || groups.length === 0) {
+            const archived = Number(meta.total_archived_count || 0);
+            const quickHtml = archived > 0 && incidentTimelineState.range !== "all"
+                ? `<div class="empty-quick-actions">
+                        <button type="button" class="btn btn--outline btn--sm" onclick="window.setIncidentTimelineRange('7d', true)">Xem 7 ngày qua</button>
+                        <button type="button" class="btn btn--outline btn--sm" onclick="window.setIncidentTimelineRange('30d', true)">Xem 30 ngày qua</button>
+                        <button type="button" class="btn btn--primary btn--sm" onclick="window.setIncidentTimelineRange('all', true)">Xem tất cả lịch sử (${archived})</button>
+                   </div>`
+                : "";
             alertsList.innerHTML = `
                 <div class="empty-state">
                     <i class="fa-solid fa-layer-group empty-icon ok"></i>
                     <strong>Chưa có nhóm sự cố</strong>
-                    <span>Chưa có alert nào được tương quan thành incident trong cửa sổ dữ liệu hiện tại.</span>
+                    <span>Không có incident nào khớp bộ lọc thời gian (${escapeHtml(meta.window_label || incidentTimelineState.range || "24h")}).</span>
+                    ${quickHtml}
                 </div>
             `;
             return;
         }
 
+        const useDateLabel = (incidentTimelineState.range && incidentTimelineState.range !== "24h");
         groups.forEach(group => {
             const card = document.createElement("div");
             const score = group.priority_score;
@@ -1080,13 +1283,18 @@ document.addEventListener("DOMContentLoaded", () => {
             if (confidence >= 75) confClass = "conf-high";
             else if (confidence < 45) confClass = "conf-low";
 
-            const groupTime = formatLocalTime(group.last_seen || group.first_seen || group.time_span?.end || group.time_span?.start);
+            const tsRaw = group.last_seen || group.first_seen || group.time_span?.end || group.time_span?.start;
+            const groupTime = useDateLabel ? formatLocalDateTime(tsRaw) : formatLocalTime(tsRaw);
+            const historyBadge = group.is_frozen || group.storage_source === "timescaledb"
+                ? `<span class="badge-history" title="Đã lưu trữ dài hạn trong TimescaleDB"><i class="fa-solid fa-database"></i> TSDB</span>`
+                : "";
             card.className = `alert-card ${levelClass}`;
             card.innerHTML = `
                 <div class="alert-header-row">
                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                         <span class="badge-level ${levelClass}">PRIORITY: ${score}/100</span>
                         <span class="badge-confidence ${confClass}" title="Độ phủ bằng chứng tổng hợp từ log đa nguồn để chứng minh sự cố"><i class="fa-solid fa-bullseye"></i> BẰNG CHỨNG: ${confidence}%</span>
+                        ${historyBadge}
                     </div>
                     <span class="alert-time">${groupTime}</span>
                 </div>
@@ -1679,15 +1887,21 @@ document.addEventListener("DOMContentLoaded", () => {
         investigateAlert(query);
     });
 
+    updateTimelineUIState();
     fetchLiveAlerts();
     connectRealtimeAlertStream();
     loadSystemSettings();
+    loadStorageHealth();
     // Populate the chat model selector independently of the Settings drawer.
     // Settings may never be opened during a normal dashboard session.
     loadPiModels();
 
-    // AUTO-SYNC THỜI GIAN THỰC TỪ BACKEND CACHE MỖI 5 GIÂY (POLLING PUSH-FALLBACK)
-    setInterval(fetchLiveAlerts, 15000);
+    // AUTO-SYNC THỜI GIAN THỰC TỪ BACKEND CACHE MỖI 15 GIÂY (GIỮ NGUYÊN MỐC LỊCH SỬ TÙY CHỌN)
+    setInterval(() => {
+        if (currentViewMode === "group" && incidentTimelineState.range === "custom") return;
+        fetchLiveAlerts();
+    }, 15000);
+    setInterval(loadStorageHealth, 30000);
 
     // Sidebar listeners
     const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");

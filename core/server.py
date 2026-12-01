@@ -12,13 +12,13 @@ import re
 import requests
 import uvicorn
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Request, Response, Depends, status
+from fastapi import FastAPI, HTTPException, Query, Request, Response, Depends, status
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from xml.etree import ElementTree
 
 from integrations.wazuh_mcp_client import WazuhMCPClient, WazuhMCPError
@@ -72,15 +72,97 @@ except ImportError:
     run_telegram_bot = None
 
 from services.discord_webhook import DiscordAlertNotifier
+from services.storage_backend import (
+    RedisCoordinator,
+    StorageBackend,
+    extract_incident_alert_ids,
+    incidents_overlap,
+    parse_timestamp,
+)
 
 app = FastAPI(title="AgentWazuh SOC Incident Assistant Demo", version="14.0.0")
 discord_notifier = DiscordAlertNotifier()
+storage_backend = StorageBackend()
+_redis_sse_listener_active = False
+
+
+def _deliver_sse_event_locally(event: str) -> None:
+    stale = []
+    for queue in list(ALERT_EVENT_SUBSCRIBERS):
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+                queue.put_nowait(event)
+            except Exception:
+                stale.append(queue)
+    for queue in stale:
+        ALERT_EVENT_SUBSCRIBERS.discard(queue)
+
+
+async def redis_sse_listener_loop(stop_event: asyncio.Event):
+    global _redis_sse_listener_active
+    _redis_sse_listener_active = True
+    try:
+        await storage_backend.redis.listen_sse_pubsub(_deliver_sse_event_locally, stop_event)
+    finally:
+        _redis_sse_listener_active = False
+
+
+async def redis_ingest_consumer_loop(stop_event: asyncio.Event):
+    loop = asyncio.get_event_loop()
+    while not stop_event.is_set():
+        try:
+            if storage_backend.redis.connected and storage_backend.tsdb.connected:
+                batch = await loop.run_in_executor(
+                    None, lambda: storage_backend.redis.consume_ingest_batch(count=25, block_ms=400)
+                )
+                if batch:
+                    ack_ids = []
+                    for msg_id, batch_alerts, src in batch:
+                        if batch_alerts:
+                            await loop.run_in_executor(
+                                None, lambda a=batch_alerts, s=src: storage_backend.tsdb.upsert_alerts(a, source=s)
+                            )
+                        ack_ids.append(msg_id)
+                    if ack_ids:
+                        await loop.run_in_executor(
+                            None, lambda ids=ack_ids: storage_backend.redis.ack_messages(ids)
+                        )
+                    continue
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+        await asyncio.sleep(1.5)
 
 
 @app.on_event("startup")
 async def startup_event():
-    import asyncio
-    asyncio.create_task(heartbeat_background_loop())
+    global GLOBAL_ALERTS_CACHE
+    loop = asyncio.get_event_loop()
+    app.state.storage_stop_event = asyncio.Event()
+    try:
+        await loop.run_in_executor(
+            None, lambda: storage_backend.initialize(DEFAULT_INCIDENT_SNAPSHOTS_DIR)
+        )
+        if storage_backend.tsdb.connected and not GLOBAL_ALERTS_CACHE:
+            recent = await loop.run_in_executor(
+                None, lambda: storage_backend.tsdb.query_alerts(limit=200)
+            )
+            if recent:
+                GLOBAL_ALERTS_CACHE = recent
+    except Exception as exc:
+        print(f"⚠️ Storage backend init warning: {exc}")
+
+    app.state.heartbeat_task = asyncio.create_task(heartbeat_background_loop())
+    app.state.redis_sse_task = asyncio.create_task(
+        redis_sse_listener_loop(app.state.storage_stop_event)
+    )
+    app.state.redis_ingest_task = asyncio.create_task(
+        redis_ingest_consumer_loop(app.state.storage_stop_event)
+    )
     app.state.telegram_stop_event = asyncio.Event()
     if run_telegram_bot is not None:
         app.state.telegram_task = asyncio.create_task(
@@ -92,17 +174,26 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    import asyncio
+    storage_stop = getattr(app.state, "storage_stop_event", None)
+    if storage_stop:
+        storage_stop.set()
+
     stop_event = getattr(app.state, "telegram_stop_event", None)
-    task = getattr(app.state, "telegram_task", None)
     if stop_event:
         stop_event.set()
-    if task:
-        try:
-            await asyncio.wait_for(task, timeout=10)
-        except asyncio.TimeoutError:
+
+    bg_tasks = [
+        getattr(app.state, name, None)
+        for name in ("telegram_task", "heartbeat_task", "redis_sse_task", "redis_ingest_task")
+    ]
+    for task in bg_tasks:
+        if task:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+    active_tasks = [t for t in bg_tasks if t is not None]
+    if active_tasks:
+        await asyncio.gather(*active_tasks, return_exceptions=True)
+
+    storage_backend.close()
 
 WEB_DIR = BASE_DIR / "web"
 PROTECTED_STATIC_HTML = {
@@ -289,7 +380,23 @@ def verify_admin_credentials(user: str, pass_str: str) -> bool:
 
 def get_current_session(request: Request) -> Optional[str]:
     token = request.cookies.get("agentwazuh_session")
-    if not token or token not in SESSION_STORE:
+    if not token:
+        return None
+    timeout_secs = SYSTEM_SETTINGS.get("session_timeout_minutes", 30) * 60
+    if storage_backend.redis.connected and storage_backend.redis.client is not None:
+        redis_key = f"agentwazuh:session:{token}"
+        try:
+            if storage_backend.redis.client.exists(redis_key):
+                storage_backend.redis.client.expire(redis_key, int(timeout_secs))
+                SESSION_STORE[token] = time.time() + timeout_secs
+                return token
+        except Exception:
+            pass
+    if token not in SESSION_STORE:
+        disk_sessions = load_sessions()
+        if token in disk_sessions:
+            SESSION_STORE.update(disk_sessions)
+    if token not in SESSION_STORE:
         return None
     expiry = SESSION_STORE[token]
     if time.time() > expiry:
@@ -297,9 +404,13 @@ def get_current_session(request: Request) -> Optional[str]:
             del SESSION_STORE[token]
             save_sessions(SESSION_STORE)
         return None
-    timeout_secs = SYSTEM_SETTINGS.get("session_timeout_minutes", 30) * 60
     SESSION_STORE[token] = time.time() + timeout_secs
     save_sessions(SESSION_STORE)
+    if storage_backend.redis.connected and storage_backend.redis.client is not None:
+        try:
+            storage_backend.redis.client.setex(f"agentwazuh:session:{token}", int(timeout_secs), "1")
+        except Exception:
+            pass
     return token
 
 def require_authenticated_session(request: Request):
@@ -466,6 +577,7 @@ def _select_analysis_alerts(
 _cache_lock = threading.Lock()
 
 INCIDENT_SNAPSHOTS_DIR = BASE_DIR / "data" / "incident_snapshots"
+DEFAULT_INCIDENT_SNAPSHOTS_DIR = INCIDENT_SNAPSHOTS_DIR
 INCIDENT_SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -491,15 +603,16 @@ def _get_or_create_incident_snapshot(
 ) -> Optional[Dict[str, Any]]:
     """Keep an incident's evidence stable across later live-alert refreshes.
 
-    Correlation groups are intentionally rebuilt from the live 24-hour window.
-    That is useful for the dashboard, but unsafe for replaying an analyst's
-    earlier investigation: new events can otherwise replace the original
-    representative alert while keeping the same incident ID.  Freeze the first
-    group explicitly submitted for analysis and reuse it thereafter.
+    Persists frozen snapshots both to TimescaleDB (`correlated_incidents`) and
+    local JSON files (`data/incident_snapshots/`) when running against the
+    default snapshot directory. Tests overriding `INCIDENT_SNAPSHOTS_DIR` stay
+    isolated from the live database.
     """
     path = _incident_snapshot_path(incident_id or "")
     if not path:
         return candidate
+    use_tsdb = INCIDENT_SNAPSHOTS_DIR == DEFAULT_INCIDENT_SNAPSHOTS_DIR and storage_backend.tsdb.connected
+
     with _cache_lock:
         if path.exists():
             try:
@@ -508,9 +621,19 @@ def _get_or_create_incident_snapshot(
                 if isinstance(group, dict):
                     group["snapshot_id"] = stored.get("snapshot_id", incident_id)
                     group["snapshot_created_at"] = stored.get("created_at", "")
+                    if use_tsdb:
+                        storage_backend.tsdb.upsert_incidents([group], freeze=True, preserve_frozen=True)
                     return group
             except (OSError, json.JSONDecodeError):
                 pass
+
+        if use_tsdb and incident_id:
+            db_group = storage_backend.tsdb.get_incident_by_id(incident_id)
+            if isinstance(db_group, dict) and (db_group.get("is_frozen") or not isinstance(candidate, dict)):
+                db_group["snapshot_id"] = db_group.get("snapshot_id") or incident_id
+                db_group["snapshot_created_at"] = db_group.get("snapshot_created_at") or db_group.get("last_seen", "")
+                return db_group
+
         if not isinstance(candidate, dict):
             return None
         snapshot = json.loads(json.dumps(candidate, ensure_ascii=False, default=str))
@@ -530,6 +653,8 @@ def _get_or_create_incident_snapshot(
                 pass
         snapshot["snapshot_id"] = snapshot_id
         snapshot["snapshot_created_at"] = created_at
+        if use_tsdb:
+            storage_backend.tsdb.upsert_incidents([snapshot], freeze=True, preserve_frozen=False)
         return snapshot
 
 
@@ -609,22 +734,14 @@ def _merge_alerts(alerts: List[Dict[str, Any]], limit: int = 1000) -> List[Dict[
 
 
 def _broadcast_alerts(alerts: List[Dict[str, Any]]) -> None:
-    """Fan out alert events to connected SSE clients without blocking ingestion."""
+    """Fan out alert events across workers (via Redis Pub/Sub) or local SSE queues."""
     if not alerts:
         return
+    if _redis_sse_listener_active and storage_backend.redis.connected:
+        if storage_backend.redis.publish_sse_alerts(alerts):
+            return
     event = json.dumps({"type": "alerts", "alerts": alerts}, ensure_ascii=False, default=str)
-    stale = []
-    for queue in list(ALERT_EVENT_SUBSCRIBERS):
-        try:
-            queue.put_nowait(event)
-        except asyncio.QueueFull:
-            try:
-                queue.get_nowait()
-                queue.put_nowait(event)
-            except Exception:
-                stale.append(queue)
-    for queue in stale:
-        ALERT_EVENT_SUBSCRIBERS.discard(queue)
+    _deliver_sse_event_locally(event)
 
 
 def reset_server_in_memory_cache():
@@ -688,10 +805,34 @@ async def heartbeat_background_loop():
     global GLOBAL_SYSTEM_STATUS_CACHE, GLOBAL_ALERTS_CACHE
     await asyncio.sleep(0.5)
     loop = asyncio.get_event_loop()
+    last_correlation_archive_ts = 0.0
     while True:
+        interval_secs = SYSTEM_SETTINGS.get("icmp_ping_interval_seconds", 15)
         try:
             current_time_str = time.strftime("%H:%M:%S", time.localtime())
-            
+            is_leader = await loop.run_in_executor(
+                None,
+                lambda: storage_backend.redis.acquire_or_renew_poller_lock(
+                    ttl_seconds=max(30, int(interval_secs) * 2)
+                ),
+            )
+
+            if not is_leader:
+                shared_status = await loop.run_in_executor(
+                    None, lambda: storage_backend.redis.get_json(RedisCoordinator.STATUS_CACHE_KEY)
+                )
+                if isinstance(shared_status, dict):
+                    GLOBAL_SYSTEM_STATUS_CACHE.clear()
+                    GLOBAL_SYSTEM_STATUS_CACHE.update(shared_status)
+                if storage_backend.tsdb.connected:
+                    recent_db_alerts = await loop.run_in_executor(
+                        None, lambda: storage_backend.tsdb.query_alerts(limit=200)
+                    )
+                    if recent_db_alerts:
+                        _merge_alerts(recent_db_alerts)
+                await asyncio.sleep(min(10, interval_secs))
+                continue
+
             # --- TÁCH BẠCH: BACKGROUND SYNC THU THẬP DỮ LIỆU (NON-BLOCKING EXECUTOR) ---
             try:
                 status_data = await loop.run_in_executor(None, wazuh_client.get_system_status)
@@ -707,12 +848,17 @@ async def heartbeat_background_loop():
                     "error": str(e)
                 }
             status_data["wazuh_host"] = wazuh_client.host
-                
+
+            new_alerts: List[Dict[str, Any]] = []
             try:
                 # Polling dự phòng trong trường hợp Webhook không bắn
                 alerts_data = await loop.run_in_executor(None, lambda: wazuh_client.get_latest_alerts(limit=200))
                 if alerts_data:
                     new_alerts = _merge_alerts(alerts_data)
+                    if storage_backend.tsdb.connected or storage_backend.redis.connected:
+                        await loop.run_in_executor(
+                            None, lambda: storage_backend.ingest_alerts(alerts_data, source="polling")
+                        )
                     _broadcast_alerts(new_alerts)
                     if not discord_notifier.baseline_initialized:
                         discord_notifier.prime_baseline(alerts_data)
@@ -722,6 +868,26 @@ async def heartbeat_background_loop():
                     discord_notifier.prime_baseline([])
             except Exception:
                 pass
+
+            # Archive recent correlated incidents into TimescaleDB periodically
+            now_mono = time.time()
+            if storage_backend.tsdb.connected and (new_alerts or now_mono - last_correlation_archive_ts >= 60):
+                try:
+                    corr_alerts = await loop.run_in_executor(
+                        None, lambda: wazuh_client.get_alerts_for_correlation(hours_back=24, max_results=1000, allow_expand=False)
+                    )
+                    if corr_alerts:
+                        await loop.run_in_executor(
+                            None, lambda: storage_backend.tsdb.upsert_alerts(corr_alerts, source="polling_corr")
+                        )
+                        corr_groups = await loop.run_in_executor(None, lambda: build_correlated_groups(corr_alerts))
+                        if corr_groups:
+                            await loop.run_in_executor(
+                                None, lambda: storage_backend.tsdb.upsert_incidents(corr_groups, preserve_frozen=True)
+                            )
+                    last_correlation_archive_ts = now_mono
+                except Exception:
+                    pass
 
             # Thống kê alert CHÍNH XÁC qua OpenSearch Aggregation (không bị giới hạn size)
             try:
@@ -733,6 +899,13 @@ async def heartbeat_background_loop():
             status_data["_cached_at"] = time.time()
             GLOBAL_SYSTEM_STATUS_CACHE.clear()
             GLOBAL_SYSTEM_STATUS_CACHE.update(status_data)
+            if storage_backend.redis.connected:
+                await loop.run_in_executor(
+                    None,
+                    lambda: storage_backend.redis.set_json(
+                        RedisCoordinator.STATUS_CACHE_KEY, status_data, ttl_seconds=90
+                    ),
+                )
 
 
             agents = status_data.get("agents", [])
@@ -1043,11 +1216,16 @@ async def login_endpoint(req: LoginRequest, response: Response):
         GLOBAL_SYSTEM_STATUS_CACHE.clear()
         GLOBAL_SYSTEM_STATUS_CACHE.update(_fresh_status)
 
-        # 4. Issue fresh session token
+        # 4. Issue fresh session token (sync to Redis for multi-worker auth)
         token = secrets.token_hex(32)
         timeout_secs = SYSTEM_SETTINGS.get("session_timeout_minutes", 30) * 60
         SESSION_STORE[token] = time.time() + timeout_secs
         save_sessions(SESSION_STORE)
+        if storage_backend.redis.connected and storage_backend.redis.client is not None:
+            try:
+                storage_backend.redis.client.setex(f"agentwazuh:session:{token}", int(timeout_secs), "1")
+            except Exception:
+                pass
 
         response.set_cookie(
             key="agentwazuh_session",
@@ -1063,9 +1241,14 @@ async def login_endpoint(req: LoginRequest, response: Response):
 @app.post("/api/auth/logout")
 async def logout_endpoint(request: Request, response: Response):
     token = request.cookies.get("agentwazuh_session")
-    if token and token in SESSION_STORE:
-        del SESSION_STORE[token]
+    if token:
+        SESSION_STORE.pop(token, None)
         save_sessions(SESSION_STORE)
+        if storage_backend.redis.connected and storage_backend.redis.client is not None:
+            try:
+                storage_backend.redis.client.delete(f"agentwazuh:session:{token}")
+            except Exception:
+                pass
     
     # Reset all server in-memory state on logout
     reset_server_in_memory_cache()
@@ -1398,6 +1581,11 @@ async def wazuh_webhook(request: Request):
         data = await request.json()
         incoming = data if isinstance(data, list) else [data]
         new_alerts = _merge_alerts(incoming)
+        if storage_backend.tsdb.connected or storage_backend.redis.connected:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(
+                None, lambda: storage_backend.ingest_alerts(incoming, source="webhook")
+            )
         _broadcast_alerts(new_alerts)
         await discord_notifier.notify(new_alerts)
         record_live_api_log(
@@ -1434,8 +1622,20 @@ from services.wazuh_client import LIVE_API_LOGS
 
 @app.get("/api/wazuh/status")
 async def get_status(session: str = Depends(require_authenticated_session)):
-    # TRẢ VỀ TỪ GLOBAL CACHE - TỐC ĐỘ < 5ms
+    # Read shared status from Redis when another worker holds the poller lock
+    if storage_backend.redis.connected:
+        shared = storage_backend.redis.get_json(RedisCoordinator.STATUS_CACHE_KEY)
+        if isinstance(shared, dict) and shared.get("_cached_at", 0) > GLOBAL_SYSTEM_STATUS_CACHE.get("_cached_at", 0):
+            return shared
     return GLOBAL_SYSTEM_STATUS_CACHE
+
+
+@app.get("/api/system/storage/health")
+async def get_storage_health(session: str = Depends(require_authenticated_session)):
+    """Report live status of TimescaleDB hypertables, Redis queue/pubsub, and snapshot archive."""
+    loop = asyncio.get_event_loop()
+    info = await loop.run_in_executor(None, storage_backend.health)
+    return {"status": "success", **info}
 
 @app.get("/api/wazuh/live-logs")
 async def get_wazuh_live_logs(session: str = Depends(require_authenticated_session)):
@@ -1500,18 +1700,54 @@ async def clear_system_audit_logs(session: str = Depends(require_authenticated_s
     return {"status": "success", "message": "Cleared all audit logs"}
 
 @app.get("/api/wazuh/alerts")
-async def get_alerts(session: str = Depends(require_authenticated_session)):
+async def get_alerts(
+    limit: int = 200,
+    hours_back: Optional[int] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    session: str = Depends(require_authenticated_session),
+):
     global GLOBAL_ALERTS_CACHE
+    bounded_limit = max(1, min(int(limit or 200), 1000))
+    if storage_backend.tsdb.connected:
+        start_dt = parse_timestamp(start_time) if start_time else (
+            datetime.now(timezone.utc) - timedelta(hours=hours_back) if hours_back and hours_back > 0 else None
+        )
+        end_dt = parse_timestamp(end_time) if end_time else None
+        loop = asyncio.get_event_loop()
+        db_alerts = await loop.run_in_executor(
+            None,
+            lambda: storage_backend.tsdb.query_alerts(
+                start_ts=start_dt, end_ts=end_dt, limit=bounded_limit
+            ),
+        )
+        if db_alerts:
+            if start_dt is None and end_dt is None and len(GLOBAL_ALERTS_CACHE) < len(db_alerts):
+                GLOBAL_ALERTS_CACHE = db_alerts[:1000]
+            return {
+                "status": "success",
+                "count": len(db_alerts),
+                "alerts": db_alerts,
+                "storage_backend": "timescaledb",
+            }
+
     if not GLOBAL_ALERTS_CACHE:
         try:
             loop = asyncio.get_event_loop()
-            alerts_data = await loop.run_in_executor(None, lambda: wazuh_client.get_latest_alerts(limit=200, hours_back=720))
+            alerts_data = await loop.run_in_executor(
+                None, lambda: wazuh_client.get_latest_alerts(limit=bounded_limit, hours_back=hours_back or 720)
+            )
             if alerts_data:
                 GLOBAL_ALERTS_CACHE = alerts_data
+                if storage_backend.tsdb.connected or storage_backend.redis.connected:
+                    await loop.run_in_executor(
+                        None, lambda: storage_backend.ingest_alerts(alerts_data, source="on_demand")
+                    )
         except Exception as e:
             print(f"⚠️ Error fetching live alerts on demand: {e}")
 
-    return {"status": "success", "count": len(GLOBAL_ALERTS_CACHE), "alerts": GLOBAL_ALERTS_CACHE}
+    sliced = GLOBAL_ALERTS_CACHE[:bounded_limit]
+    return {"status": "success", "count": len(sliced), "alerts": sliced, "storage_backend": "cache"}
 
 @app.post("/api/wazuh/alerts/import")
 async def import_alerts(req: ImportAlertsRequest, session: str = Depends(require_authenticated_session)):
@@ -1544,6 +1780,16 @@ async def import_alerts(req: ImportAlertsRequest, session: str = Depends(require
         existing_ids = {str(a.get("id")) for a in GLOBAL_ALERTS_CACHE if a.get("id")}
         new_items = [a for a in imported if str(a.get("id")) not in existing_ids]
         GLOBAL_ALERTS_CACHE[:] = (new_items + list(GLOBAL_ALERTS_CACHE))[:500]
+        if new_items and (storage_backend.tsdb.connected or storage_backend.redis.connected):
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(
+                None, lambda: storage_backend.ingest_alerts(new_items, source="import")
+            )
+            imported_groups = build_correlated_groups(new_items)
+            if imported_groups and storage_backend.tsdb.connected:
+                await loop.run_in_executor(
+                    None, lambda: storage_backend.tsdb.upsert_incidents(imported_groups, preserve_frozen=True)
+                )
 
         GLOBAL_SYSTEM_STATUS_CACHE["alert_stats"] = compute_alert_stats(GLOBAL_ALERTS_CACHE)
         # Keep manual/demo imports on the same realtime path as webhook and
@@ -1595,37 +1841,389 @@ def build_correlated_groups(raw_alerts: List[Dict[str, Any]]) -> List[Dict[str, 
     )
 
 
-async def retrieve_correlated_groups() -> List[Dict[str, Any]]:
-    """Retrieve live alerts and build groups, falling back to local cache."""
-    if GLOBAL_SYSTEM_STATUS_CACHE.get("status") == "offline" and GLOBAL_ALERTS_CACHE:
-        return build_correlated_groups(GLOBAL_ALERTS_CACHE)
-    loop = asyncio.get_event_loop()
-    try:
-        raw_alerts = await loop.run_in_executor(
-            None, lambda: wazuh_client.get_alerts_for_correlation(hours_back=24, max_results=1000)
+_TIMELINE_PRESETS: Dict[str, Tuple[Optional[int], str]] = {
+    "24h": (24, "24h"),
+    "48h": (48, "2 ngày"),
+    "2d": (48, "2 ngày"),
+    "72h": (72, "3 ngày"),
+    "3d": (72, "3 ngày"),
+    "7d": (168, "7 ngày"),
+    "168h": (168, "7 ngày"),
+    "14d": (336, "14 ngày"),
+    "336h": (336, "14 ngày"),
+    "30d": (720, "30 ngày"),
+    "720h": (720, "30 ngày"),
+    "all": (None, "Tất cả lịch sử"),
+}
+
+
+def _parse_user_datetime(raw: Optional[str]) -> Optional[datetime]:
+    """Parse ISO strings or HTML datetime-local strings into UTC datetime."""
+    if not raw or not str(raw).strip():
+        return None
+    val = str(raw).strip()
+    dt = parse_timestamp(val)
+    if dt is None:
+        return None
+    # If input had no explicit timezone offset (e.g. HTML datetime-local 2026-11-26T22:00),
+    # interpret it in the server's local timezone (Asia/Ho_Chi_Minh UTC+7) before converting to UTC.
+    has_tz = bool(re.search(r"(Z|[+-]\d{2}:?\d{2})$", val, re.IGNORECASE))
+    if not has_tz:
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        dt = dt.replace(tzinfo=None).replace(tzinfo=local_tz).astimezone(timezone.utc)
+    return dt
+
+
+def _parse_timeline_window(
+    range_param: Optional[str] = None,
+    hours_back: Optional[int] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+) -> Tuple[Optional[datetime], Optional[datetime], Optional[int], str, str]:
+    now = datetime.now(timezone.utc)
+    raw_range = (range_param or "").strip().lower()
+
+    if start_time or end_time or raw_range == "custom":
+        start_dt = _parse_user_datetime(start_time)
+        end_dt = _parse_user_datetime(end_time) or now
+        if start_time and start_dt is None:
+            raise HTTPException(status_code=400, detail="Định dạng start_time không hợp lệ.")
+        if end_time and _parse_user_datetime(end_time) is None:
+            raise HTTPException(status_code=400, detail="Định dạng end_time không hợp lệ.")
+        if start_dt and end_dt and start_dt > end_dt:
+            raise HTTPException(
+                status_code=400,
+                detail="Thời gian bắt đầu phải nhỏ hơn hoặc bằng thời gian kết thúc.",
+            )
+        eff_hours = (
+            max(1, int((end_dt - start_dt).total_seconds() // 3600) + 1)
+            if start_dt and end_dt
+            else None
         )
-    except Exception:
-        raw_alerts = GLOBAL_ALERTS_CACHE
-    if not raw_alerts:
-        # OpenSearch can return an empty list when Wazuh is offline without
-        # raising an exception; preserve local webhook/import data as fallback.
-        raw_alerts = GLOBAL_ALERTS_CACHE
-    return build_correlated_groups(raw_alerts)
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        s_lbl = start_dt.astimezone(local_tz).strftime("%d/%m %H:%M") if start_dt else "..."
+        e_lbl = end_dt.astimezone(local_tz).strftime("%d/%m %H:%M") if end_dt else "nay"
+        return start_dt, end_dt, eff_hours, "custom", f"{s_lbl} → {e_lbl}"
+
+    if raw_range in _TIMELINE_PRESETS:
+        eff_hours, label = _TIMELINE_PRESETS[raw_range]
+        canonical_key = {
+            "2d": "48h",
+            "3d": "72h",
+            "168h": "7d",
+            "336h": "14d",
+            "720h": "30d",
+        }.get(raw_range, raw_range)
+        if eff_hours is None:
+            return None, None, None, "all", label
+        return now - timedelta(hours=eff_hours), now, eff_hours, canonical_key, label
+
+    if hours_back is not None:
+        if hours_back <= 0:
+            return None, None, None, "all", "Tất cả lịch sử"
+        bounded_h = min(int(hours_back), 2160)
+        if bounded_h == 24:
+            return now - timedelta(hours=24), now, 24, "24h", "24h"
+        if bounded_h % 24 == 0:
+            days = bounded_h // 24
+            return now - timedelta(hours=bounded_h), now, bounded_h, f"{days}d" if days >= 7 else f"{bounded_h}h", f"{days} ngày"
+        return now - timedelta(hours=bounded_h), now, bounded_h, f"{bounded_h}h", f"{bounded_h} giờ"
+
+    return now - timedelta(hours=24), now, 24, "24h", "24h"
+
+
+def _group_matches_filters(
+    group: Dict[str, Any],
+    min_priority: Optional[int] = None,
+    search: Optional[str] = None,
+) -> bool:
+    if min_priority is not None:
+        score = int(group.get("priority_score") or group.get("risk_score") or 0)
+        if score < int(min_priority):
+            return False
+    if search and search.strip():
+        needle = search.strip().lower()
+        haystack = " ".join([
+            str(group.get("incident_id") or ""),
+            str(group.get("group_id") or ""),
+            str(group.get("entity") or ""),
+            " ".join(str(x) for x in (group.get("devices") or [])),
+            " ".join(str(x) for x in (group.get("source_ips") or [])),
+            " ".join(str(x) for x in (group.get("destination_ips") or [])),
+            " ".join(str(x) for x in (group.get("mitre_techniques") or [])),
+            " ".join(str(x) for x in ((group.get("breakdown") or {}).get("mitre_techniques_found") or [])),
+            json.dumps(group.get("alerts") or [], ensure_ascii=False, default=str)[:4000],
+        ]).lower()
+        if needle not in haystack:
+            return False
+    return True
+
+
+def _load_local_snapshot_incidents() -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    if not INCIDENT_SNAPSHOTS_DIR.exists():
+        return items
+    for path in sorted(INCIDENT_SNAPSHOTS_DIR.glob("*.json")):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        group = raw.get("group") if isinstance(raw, dict) and isinstance(raw.get("group"), dict) else raw
+        if not isinstance(group, dict):
+            continue
+        group = dict(group)
+        inc_id = str(raw.get("snapshot_id") or group.get("incident_id") or group.get("group_id") or path.stem)
+        group["incident_id"] = inc_id
+        group["group_id"] = group.get("group_id") or inc_id
+        group["is_frozen"] = True
+        group.setdefault("storage_source", "snapshot_file")
+        if raw.get("created_at") and not group.get("snapshot_created_at"):
+            group["snapshot_created_at"] = raw.get("created_at")
+        items.append(group)
+    return items
+
+
+def _group_sort_key(group: Dict[str, Any]) -> Tuple[int, float]:
+    score = int(group.get("priority_score") or group.get("risk_score") or 0)
+    last_dt = parse_timestamp(group.get("last_seen")) or parse_timestamp((group.get("time_span") or {}).get("end")) or parse_timestamp(group.get("first_seen"))
+    return (score, last_dt.timestamp() if last_dt else 0.0)
+
+
+def _deduplicate_overlapping_incidents(
+    groups: List[Dict[str, Any]], threshold: float = 0.40
+) -> List[Dict[str, Any]]:
+    """Collapse sliding-window anchor-drift or entity-flip duplicates sharing >= threshold alert_ids."""
+    if len(groups) <= 1:
+        return list(groups)
+
+    def _canonical_rank(grp: Dict[str, Any]) -> Tuple[int, int, int, float]:
+        is_frozen = 1 if grp.get("is_frozen") else 0
+        score = int(grp.get("priority_score") or grp.get("risk_score") or 0)
+        count = int(grp.get("alert_count") or len(grp.get("alerts") or []))
+        last_dt = (
+            parse_timestamp(grp.get("last_seen"))
+            or parse_timestamp((grp.get("time_span") or {}).get("end"))
+            or parse_timestamp(grp.get("first_seen"))
+        )
+        return (is_frozen, score, count, last_dt.timestamp() if last_dt else 0.0)
+
+    ranked = sorted(groups, key=_canonical_rank, reverse=True)
+    kept: List[Dict[str, Any]] = []
+    kept_id_sets: List[set[str]] = []
+
+    for grp in ranked:
+        id_set = set(extract_incident_alert_ids(grp))
+        if id_set and any(incidents_overlap(id_set, kset, threshold=threshold) for kset in kept_id_sets):
+            continue
+        kept.append(grp)
+        kept_id_sets.append(id_set)
+
+    return sorted(kept, key=_group_sort_key, reverse=True)
+
+
+async def retrieve_correlated_groups(
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    hours_back: Optional[int] = 24,
+    min_priority: Optional[int] = None,
+    search: Optional[str] = None,
+    source: str = "auto",
+    limit: int = 100,
+    range_key: str = "24h",
+) -> List[Dict[str, Any]]:
+    """Retrieve and merge correlated incidents from TimescaleDB + live Wazuh alerts."""
+    loop = asyncio.get_event_loop()
+    use_db = source in ("auto", "db")
+    use_live = source in ("auto", "live")
+
+    merged_by_id: Dict[str, Dict[str, Any]] = {}
+
+    if use_db:
+        if storage_backend.tsdb.connected:
+            db_groups = await loop.run_in_executor(
+                None,
+                lambda: storage_backend.tsdb.query_incidents(
+                    start_ts=start_dt,
+                    end_ts=end_dt,
+                    min_priority=min_priority,
+                    search=search,
+                    limit=max(1, min(int(limit), 500)),
+                ),
+            )
+            for grp in db_groups:
+                inc_id = str(grp.get("incident_id") or grp.get("group_id") or "")
+                if inc_id:
+                    merged_by_id[inc_id] = grp
+        else:
+            for grp in _load_local_snapshot_incidents():
+                first_dt = parse_timestamp(grp.get("first_seen")) or parse_timestamp((grp.get("time_span") or {}).get("start"))
+                last_dt = parse_timestamp(grp.get("last_seen")) or parse_timestamp((grp.get("time_span") or {}).get("end")) or first_dt
+                if start_dt and last_dt and last_dt < start_dt:
+                    continue
+                if end_dt and first_dt and first_dt > end_dt:
+                    continue
+                if _group_matches_filters(grp, min_priority=min_priority, search=search):
+                    inc_id = str(grp.get("incident_id") or grp.get("group_id") or "")
+                    if inc_id:
+                        merged_by_id[inc_id] = grp
+
+    if use_live:
+        live_alerts_map: Dict[str, Dict[str, Any]] = {}
+        fetch_limit = 1000 if (hours_back or 24) <= 24 else 2000
+
+        # 1) Pull raw historical alerts from TimescaleDB in [start_dt, end_dt]
+        if storage_backend.tsdb.connected and range_key != "all":
+            tsdb_alerts = await loop.run_in_executor(
+                None,
+                lambda: storage_backend.tsdb.query_alerts(
+                    start_ts=start_dt, end_ts=end_dt, limit=fetch_limit
+                ),
+            )
+            for a in tsdb_alerts:
+                live_alerts_map[_alert_identity(a)] = a
+
+        # 2) Pull live alerts from Wazuh OpenSearch (unless already offline)
+        if GLOBAL_SYSTEM_STATUS_CACHE.get("status") != "offline" or not live_alerts_map:
+            try:
+                os_alerts = await loop.run_in_executor(
+                    None,
+                    lambda: wazuh_client.get_alerts_for_correlation(
+                        hours_back=hours_back or 24,
+                        max_results=fetch_limit,
+                        start_time=start_dt.isoformat() if (start_dt and range_key == "custom") else None,
+                        end_time=end_dt.isoformat() if (end_dt and range_key == "custom") else None,
+                        allow_expand=False,
+                    ),
+                )
+            except Exception:
+                os_alerts = []
+            if os_alerts:
+                if storage_backend.tsdb.connected:
+                    await loop.run_in_executor(
+                        None, lambda: storage_backend.tsdb.upsert_alerts(os_alerts, source="correlation_fetch")
+                    )
+                for a in os_alerts:
+                    live_alerts_map[_alert_identity(a)] = a
+
+        # 3) Fallback to in-memory cache when both OpenSearch and DB yielded nothing
+        if not live_alerts_map and GLOBAL_ALERTS_CACHE:
+            for a in GLOBAL_ALERTS_CACHE:
+                ts = _alert_timestamp(a)
+                if start_dt and ts and ts < start_dt:
+                    continue
+                if end_dt and ts and ts > end_dt:
+                    continue
+                live_alerts_map[_alert_identity(a)] = a
+
+        raw_alerts = list(live_alerts_map.values())
+        live_groups = (
+            await loop.run_in_executor(None, lambda: build_correlated_groups(raw_alerts))
+            if raw_alerts
+            else []
+        )
+        if live_groups and storage_backend.tsdb.connected:
+            await loop.run_in_executor(
+                None, lambda: storage_backend.tsdb.upsert_incidents(live_groups, preserve_frozen=True)
+            )
+
+        for grp in live_groups:
+            if not _group_matches_filters(grp, min_priority=min_priority, search=search):
+                continue
+            inc_id = str(grp.get("incident_id") or grp.get("group_id") or "")
+            if not inc_id:
+                continue
+            existing = merged_by_id.get(inc_id)
+            if existing and existing.get("is_frozen"):
+                continue
+            grp["storage_source"] = "live_and_timescaledb" if storage_backend.tsdb.connected else "live_correlation"
+            merged_by_id[inc_id] = grp
+
+    results = _deduplicate_overlapping_incidents(list(merged_by_id.values()))
+    return results[: max(1, min(int(limit), 500))]
 
 
 @app.get("/api/wazuh/alerts/correlated")
-async def get_correlated_alerts(session: str = Depends(require_authenticated_session)):
+async def get_correlated_alerts(
+    range_param: Optional[str] = Query(None, alias="range"),
+    hours_back: Optional[int] = Query(None),
+    start_time: Optional[str] = Query(None),
+    end_time: Optional[str] = Query(None),
+    min_priority: Optional[int] = Query(None),
+    q: Optional[str] = Query(None),
+    source: str = Query("auto"),
+    limit: int = Query(100),
+    session: str = Depends(require_authenticated_session),
+):
     """
-    [CORRELATION ENGINE] — Dedicated endpoint for incident correlation.
-    Uses get_alerts_for_correlation() (24h window, up to 1000 alerts) instead of
-    GLOBAL_ALERTS_CACHE to ensure comprehensive incident coverage.
-
-    Pipeline: Dedicated Retrieval -> Deduplication -> Correlation -> Scoring
+    [CORRELATION ENGINE + TIMESCALEDB TIMELINE]
+    Hỗ trợ tra cứu nhóm sự cố linh hoạt theo cửa sổ thời gian (24h, 48h, 72h, 7d, 30d, all, custom Từ-Đến),
+    kết hợp dữ liệu lịch sử trong TimescaleDB với cảnh báo trực tiếp từ Wazuh OpenSearch.
     """
-    groups = await retrieve_correlated_groups()
+    start_dt, end_dt, effective_hours, range_key, window_label = _parse_timeline_window(
+        range_param=range_param,
+        hours_back=hours_back,
+        start_time=start_time,
+        end_time=end_time,
+    )
+    if source not in ("auto", "db", "live"):
+        raise HTTPException(status_code=400, detail="Tham số source chỉ chấp nhận: auto, db, live.")
 
-    return {"status": "success", "count": len(groups), "groups": groups,
-            "retrieval_window_hours": 24, "source": "dedicated_correlation_retrieval"}
+    cache_key = (
+        f"{RedisCoordinator.CORRELATED_CACHE_PREFIX}"
+        f"{range_key}:{effective_hours}:{start_time or ''}:{end_time or ''}:"
+        f"{min_priority or ''}:{(q or '').strip()}:{source}:{limit}"
+    )
+    loop = asyncio.get_event_loop()
+    if storage_backend.redis.connected and range_key != "custom":
+        cached_payload = await loop.run_in_executor(
+            None, lambda: storage_backend.redis.get_json(cache_key)
+        )
+        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("groups"), list):
+            cached_payload["redis_cache_hit"] = True
+            return cached_payload
+
+    groups = await retrieve_correlated_groups(
+        start_dt=start_dt,
+        end_dt=end_dt,
+        hours_back=effective_hours,
+        min_priority=min_priority,
+        search=q,
+        source=source,
+        limit=limit,
+        range_key=range_key,
+    )
+
+    total_archived = (
+        await loop.run_in_executor(None, storage_backend.tsdb.count_incidents)
+        if storage_backend.tsdb.connected
+        else len(_load_local_snapshot_incidents())
+    )
+    backend_label = (
+        "timescaledb+redis"
+        if (storage_backend.tsdb.connected and storage_backend.redis.connected)
+        else ("timescaledb" if storage_backend.tsdb.connected else "opensearch+local_fallback")
+    )
+    response_payload = {
+        "status": "success",
+        "count": len(groups),
+        "groups": groups,
+        "retrieval_window_hours": effective_hours,
+        "range": range_key,
+        "window_label": window_label,
+        "start_time": start_dt.isoformat() if start_dt else None,
+        "end_time": end_dt.isoformat() if end_dt else None,
+        "source": "timescaledb+live" if storage_backend.tsdb.connected else "dedicated_correlation_retrieval",
+        "storage_backend": backend_label,
+        "timescaledb_connected": storage_backend.tsdb.connected,
+        "redis_connected": storage_backend.redis.connected,
+        "total_archived_count": total_archived,
+        "redis_cache_hit": False,
+    }
+    if storage_backend.redis.connected and range_key != "custom":
+        await loop.run_in_executor(
+            None, lambda: storage_backend.redis.set_json(cache_key, response_payload, ttl_seconds=20)
+        )
+    return response_payload
 
 
 @app.post("/api/wazuh/incidents/analyze")
@@ -1634,19 +2232,29 @@ async def analyze_correlated_incident(
     session: str = Depends(require_authenticated_session),
 ):
     """Return a fast, evidence-grounded report for one correlated incident."""
-    # The analyst clicked an incident already rendered by the dashboard. Reuse
-    # its frozen snapshot first instead of downloading and regrouping 1,000
-    # alerts on every click.
     group = _get_or_create_incident_snapshot(req.incident_id, None)
+    if not group and storage_backend.tsdb.connected:
+        loop = asyncio.get_event_loop()
+        db_group = await loop.run_in_executor(
+            None, lambda: storage_backend.tsdb.get_incident_by_id(req.incident_id)
+        )
+        if db_group:
+            group = _get_or_create_incident_snapshot(req.incident_id, db_group)
     if not group:
         groups = await retrieve_correlated_groups()
         live_group = next(
             (item for item in groups if item.get("incident_id") == req.incident_id or item.get("group_id") == req.incident_id),
             None,
         )
+        if not live_group:
+            groups = await retrieve_correlated_groups(range_key="all", hours_back=None, source="db")
+            live_group = next(
+                (item for item in groups if item.get("incident_id") == req.incident_id or item.get("group_id") == req.incident_id),
+                None,
+            )
         group = _get_or_create_incident_snapshot(req.incident_id, live_group)
     if not group:
-        raise HTTPException(status_code=404, detail="Không tìm thấy incident group trong cửa sổ 24 giờ.")
+        raise HTTPException(status_code=404, detail="Không tìm thấy incident group trong lịch sử lưu trữ.")
 
     raw_ids = _incident_raw_alert_ids(group)
     if raw_ids:

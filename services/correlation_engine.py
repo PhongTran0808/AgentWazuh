@@ -1428,24 +1428,60 @@ def _mitre_values(alert: Dict[str, Any], mitre_mapping: Optional[Dict[str, Any]]
     return techniques, tactics
 
 
-def _edge_reasons(a1: Dict[str, Any], a2: Dict[str, Any], semantic_score: float = 0.0) -> Set[str]:
-    if _is_lifecycle_or_housekeeping_alert(a1) or _is_lifecycle_or_housekeeping_alert(a2):
+def _precompute_edge_features(alert: Dict[str, Any]) -> Dict[str, Any]:
+    """Precompute per-alert entities and metadata once before O(N^2) window pairing."""
+    entities = extract_entities(alert)
+    rule_obj = alert.get("rule") or {}
+    data_obj = alert.get("data") or {}
+    techniques, tactics = _mitre_values(alert)
+    fg_meta = _extract_fortigate_meta(alert)
+    return {
+        "lifecycle": _is_lifecycle_or_housekeeping_alert(alert),
+        "entities": entities,
+        "sensor": _is_network_sensor_alert(alert),
+        "fg_noise": _is_low_level_fg_noise(alert),
+        "fg_meta": fg_meta,
+        "fg_srcip": fg_meta.get("srcip") or "",
+        "fg_dstip": fg_meta.get("dstip") or "",
+        "fg_action": fg_meta.get("action") or "",
+        "rule_id": _clean_scalar(rule_obj.get("id")),
+        "level": _safe_int(rule_obj.get("level")),
+        "techniques": techniques,
+        "tactics": tactics,
+        "src_ip": _valid_ip(_first_value(data_obj, "srcip", "src_ip", "source.ip")),
+        "dst_ip": _valid_ip(_first_value(data_obj, "dstip", "dst_ip", "destination.ip")),
+        "asset_ips": {e[9:] for e in entities if e.startswith("asset-ip:")},
+        "has_artifact": any(e.startswith(("file:", "stem:", "hash:", "domain:")) for e in entities),
+        "start_epoch": _alert_start_epoch(alert),
+        "end_epoch": _alert_end_epoch(alert),
+    }
+
+
+def _edge_reasons(
+    a1: Dict[str, Any],
+    a2: Dict[str, Any],
+    semantic_score: float = 0.0,
+    feat1: Optional[Dict[str, Any]] = None,
+    feat2: Optional[Dict[str, Any]] = None,
+) -> Set[str]:
+    f1 = feat1 if feat1 is not None else _precompute_edge_features(a1)
+    f2 = feat2 if feat2 is not None else _precompute_edge_features(a2)
+
+    if f1["lifecycle"] or f2["lifecycle"]:
         return set()
 
-    entities1 = extract_entities(a1)
-    entities2 = extract_entities(a2)
+    entities1 = f1["entities"]
+    entities2 = f2["entities"]
     shared = entities1 & entities2
     reasons: Set[str] = set()
 
-    sensor1 = _is_network_sensor_alert(a1)
-    sensor2 = _is_network_sensor_alert(a2)
+    sensor1 = f1["sensor"]
+    sensor2 = f2["sensor"]
 
-    rule_obj1 = a1.get("rule") or {}
-    rule_obj2 = a2.get("rule") or {}
-    rule1 = _clean_scalar(rule_obj1.get("id"))
-    rule2 = _clean_scalar(rule_obj2.get("id"))
-    lvl1 = _safe_int(rule_obj1.get("level"))
-    lvl2 = _safe_int(rule_obj2.get("level"))
+    rule1 = f1["rule_id"]
+    rule2 = f2["rule_id"]
+    lvl1 = f1["level"]
+    lvl2 = f2["level"]
     max_level = max(lvl1, lvl2)
     min_level = min(lvl1, lvl2)
 
@@ -1454,12 +1490,12 @@ def _edge_reasons(a1: Dict[str, Any], a2: Dict[str, Any], semantic_score: float 
     # Also do not merge port-scan alerts (100105) with normal outbound traffic (81619)
     # unless they also share the exact destination IP.
     if sensor1 and sensor2:
-        fg1 = _extract_fortigate_meta(a1)
-        fg2 = _extract_fortigate_meta(a2)
-        if fg1.get("srcip") and fg1.get("srcip") == fg2.get("srcip"):
+        fg1_src = f1["fg_srcip"]
+        if fg1_src and fg1_src == f2["fg_srcip"]:
             is_scan1 = rule1 == "100105"
             is_scan2 = rule2 == "100105"
-            if is_scan1 != is_scan2 and not (fg1.get("dstip") and fg1.get("dstip") == fg2.get("dstip")):
+            fg1_dst = f1["fg_dstip"]
+            if is_scan1 != is_scan2 and not (fg1_dst and fg1_dst == f2["fg_dstip"]):
                 return reasons
             reasons.add("shared_ip")
             if rule1 == rule2:
@@ -1480,24 +1516,23 @@ def _edge_reasons(a1: Dict[str, Any], a2: Dict[str, Any], semantic_score: float 
     # - Allow matching endpoint agent.ip (asset-ip:) with FGT srcip ONLY for outbound non-deny traffic
     #   to non-DNS-resolver destinations when paired with a meaningful endpoint event.
     if sensor1 != sensor2:
-        ep_alert, net_alert = (a2, a1) if sensor1 else (a1, a2)
-        ep_entities, net_entities = (entities2, entities1) if sensor1 else (entities1, entities2)
-        ep_asset_ips = {e[9:] for e in ep_entities if e.startswith("asset-ip:")}
-        net_fg = _extract_fortigate_meta(net_alert)
-        net_rule = _clean_scalar((net_alert.get("rule") or {}).get("id"))
+        ep_feat, net_feat = (f2, f1) if sensor1 else (f1, f2)
+        net_srcip = net_feat["fg_srcip"]
+        net_dstip = net_feat["fg_dstip"]
+        net_rule = net_feat["rule_id"]
         if shared_ip:
             reasons.add("shared_ip")
             if rule1 and rule2 and rule1 != rule2:
                 reasons.add("rule_sequence")
         elif (
-            net_fg.get("srcip") in ep_asset_ips
-            and net_fg.get("action") != "deny"
+            net_srcip in ep_feat["asset_ips"]
+            and net_feat["fg_action"] != "deny"
             and net_rule not in {"100105", "100109"}
-            and net_fg.get("dstip") not in {"1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"}
-            and not _is_private_ip(net_fg.get("dstip", ""))
+            and net_dstip not in {"1.1.1.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"}
+            and not _is_private_ip(net_dstip)
             and (
-                _safe_int((ep_alert.get("rule") or {}).get("level")) >= 5
-                or any(e.startswith(("file:", "stem:", "hash:", "domain:")) for e in ep_entities)
+                ep_feat["level"] >= 5
+                or ep_feat["has_artifact"]
             )
         ):
             reasons.add("shared_ip")
@@ -1518,8 +1553,8 @@ def _edge_reasons(a1: Dict[str, Any], a2: Dict[str, Any], semantic_score: float 
     if shared_domain:
         reasons.add("shared_domain")
 
-    techniques1, tactics1 = _mitre_values(a1)
-    techniques2, tactics2 = _mitre_values(a2)
+    techniques1, tactics1 = f1["techniques"], f1["tactics"]
+    techniques2, tactics2 = f2["techniques"], f2["tactics"]
 
     # Same-host temporal proximity is supporting context, not enough evidence
     # by itself. Require a repeated rule, a material rule sequence, MITRE
@@ -1546,12 +1581,7 @@ def _edge_reasons(a1: Dict[str, Any], a2: Dict[str, Any], semantic_score: float 
         reasons.add("semantic_support")
 
     # Lateral movement pivot: dst IP in a1 matches src IP in a2, or vice versa
-    data1 = a1.get("data") or {}
-    data2 = a2.get("data") or {}
-    dst1 = _valid_ip(_first_value(data1, "dstip", "dst_ip", "destination.ip"))
-    src2 = _valid_ip(_first_value(data2, "srcip", "src_ip", "source.ip"))
-    dst2 = _valid_ip(_first_value(data2, "dstip", "dst_ip", "destination.ip"))
-    src1 = _valid_ip(_first_value(data1, "srcip", "src_ip", "source.ip"))
+    dst1, src2, dst2, src1 = f1["dst_ip"], f2["src_ip"], f2["dst_ip"], f1["src_ip"]
     if (dst1 and src2 and dst1 == src2) or (dst2 and src1 and dst2 == src1):
         reasons.add("lateral_movement_pivot")
         reasons.add("rule_sequence")
@@ -1737,36 +1767,53 @@ def correlate_alerts(
     if nx:
         G = nx.Graph()
         entities_list = [extract_alert_entities(a) for a in alerts_sorted]
+        edge_features = [_precompute_edge_features(a) for a in alerts_sorted]
         for idx, alert in enumerate(alerts_sorted):
             G.add_node(idx, alert=alert, entities=entities_list[idx])
 
         # Nối cạnh dựa trên Multi-Entity Weighted Correlation hoặc TF-IDF Cosine Similarity
         for i in range(len(alerts_sorted)):
+            f1 = edge_features[i]
+            if f1["lifecycle"]:
+                continue
             a1 = alerts_sorted[i]
             e1 = entities_list[i]
-            end1 = _alert_end_epoch(a1)
+            start1 = f1["start_epoch"]
+            end1 = f1["end_epoch"]
+            if not start1 or not end1:
+                continue
             for j in range(i + 1, len(alerts_sorted)):
-                a2 = alerts_sorted[j]
-                e2 = entities_list[j]
-                start2 = _alert_start_epoch(a2)
-                if end1 and start2 and start2 - end1 > time_window_sec:
+                f2 = edge_features[j]
+                if f2["lifecycle"]:
+                    continue
+                start2 = f2["start_epoch"]
+                end2 = f2["end_epoch"]
+                if start2 - end1 > time_window_sec:
                     break
-                gap_sec = _interval_gap_seconds(a1, a2)
+                if not start2 or not end2:
+                    continue
+                if end1 < start2:
+                    gap_sec = start2 - end1
+                elif end2 < start1:
+                    gap_sec = start1 - end2
+                else:
+                    gap_sec = 0.0
                 if gap_sec > time_window_sec:
                     continue
                 # Prevent low-level FortiGate implicit deny or public DNS background traffic
                 # from acting as a bridge between separate sessions.
-                if _is_low_level_fg_noise(a1) or _is_low_level_fg_noise(a2):
-                    fg1 = _extract_fortigate_meta(a1)
-                    fg2 = _extract_fortigate_meta(a2)
-                    if fg1.get("action") == "deny" or fg2.get("action") == "deny":
+                if f1["fg_noise"] or f2["fg_noise"]:
+                    if f1["fg_action"] == "deny" or f2["fg_action"] == "deny":
                         continue
                     if gap_sec > 30:
                         continue
+                a2 = alerts_sorted[j]
                 semantic_score = float(similarity_matrix[i][j]) if similarity_matrix is not None else 0.0
-                upstream_reasons = _edge_reasons(a1, a2, semantic_score)
-                weight, weighted_reasons = compute_correlation_weight(e1, e2, time_window_sec, semantic_score)
+                upstream_reasons = _edge_reasons(a1, a2, semantic_score, feat1=f1, feat2=f2)
                 if upstream_reasons:
+                    weight, weighted_reasons = compute_correlation_weight(
+                        e1, entities_list[j], time_window_sec, semantic_score
+                    )
                     combined_reasons = sorted(set(upstream_reasons) | set(r.split(":")[0] for r in weighted_reasons))
                     final_weight = max(weight, 0.50)
                     G.add_edge(i, j, weight=final_weight, reasons=combined_reasons)

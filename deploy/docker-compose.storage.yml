@@ -1,0 +1,39 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: agentwazuh-timescaledb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${TIMESCALE_DB:-agentwazuh}
+      POSTGRES_USER: ${TIMESCALE_USER:-agentwazuh}
+      POSTGRES_PASSWORD: ${TIMESCALE_PASSWORD:-agentwazuh_tsdb}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - agentwazuh_timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TIMESCALE_USER:-agentwazuh} -d ${TIMESCALE_DB:-agentwazuh}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentwazuh-redis
+    profiles: ["bundled-redis"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - agentwazuh_redis_data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  agentwazuh_timescaledb_data:
+  agentwazuh_redis_data:

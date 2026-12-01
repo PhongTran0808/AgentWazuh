@@ -769,10 +769,14 @@ class WazuhClient:
 
     def get_alerts_for_correlation(self, hours_back: int = 24, max_results: int = 1000,
                                    agent_id: Optional[str] = None,
-                                   source_ip: Optional[str] = None) -> list:
+                                   source_ip: Optional[str] = None,
+                                   start_time: Optional[str] = None,
+                                   end_time: Optional[str] = None,
+                                   allow_expand: bool = True) -> list:
         """
         Dedicated alert retrieval for the correlation engine.
-        Independent from UI preview cache — uses its own time window (default 24h).
+        Independent from UI preview cache — uses its own time window (default 24h)
+        or explicit start_time/end_time ISO bounds.
         Supports optional agent_id / source_ip filtering for targeted correlation.
         NOT capped at 200 — fetches up to max_results for comprehensive incident coverage.
         """
@@ -780,7 +784,14 @@ class WazuhClient:
             return []
 
         must_clauses = []
-        if hours_back and hours_back > 0:
+        if start_time or end_time:
+            range_bounds: Dict[str, Any] = {}
+            if start_time:
+                range_bounds["gte"] = start_time
+            if end_time:
+                range_bounds["lte"] = end_time
+            must_clauses.append({"range": {"timestamp": range_bounds}})
+        elif hours_back and hours_back > 0:
             must_clauses.append({"range": {"timestamp": {"gte": f"now-{hours_back}h", "lte": "now"}}})
         if agent_id:
             must_clauses.append({"term": {"agent.id": agent_id}})
@@ -809,14 +820,16 @@ class WazuhClient:
                 "location", "full_log"
             ]
         }
-        alerts = self._fetch_alerts_opensearch(search_dsl, timeout=10)
-        if not alerts and hours_back and hours_back < 720:
+        req_timeout = 15 if max_results > 1000 else 10
+        alerts = self._fetch_alerts_opensearch(search_dsl, timeout=req_timeout)
+        if not alerts and allow_expand and not start_time and not end_time and hours_back and hours_back < 720:
             logger.info(f"[CORRELATION_RETRIEVAL] 0 alerts in {hours_back}h — expanding window to 720h (30d)")
             return self.get_alerts_for_correlation(
                 hours_back=720,
                 max_results=max_results,
                 agent_id=agent_id,
                 source_ip=source_ip,
+                allow_expand=False,
             )
         logger.info(f"[CORRELATION_RETRIEVAL] Fetched {len(alerts)} alerts (last {hours_back}h)")
         return alerts

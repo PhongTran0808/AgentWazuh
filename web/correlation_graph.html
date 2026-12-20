@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AgentWazuh — Thực Thể & Tăng Điểm</title>
+<style>
+  :root {
+    --bg: #0b1020; --panel: #11182c; --panel-2: #16203a; --border: #253457;
+    --text: #eef2ff; --muted: #93a4c7; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); padding: 16px 20px; min-height: 100vh;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 14px;
+  }
+  h1 { font-size: 18px; font-weight: 700; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active { background: #0f3b5c; border-color: var(--accent); }
+  button.play { background: #1d4ed8; border-color: #3b82f6; }
+  .grid {
+    display: grid; grid-template-columns: 320px 1fr; gap: 14px;
+  }
+  .right { display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  }
+  .title {
+    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+    color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between;
+  }
+  .tok-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 9px; margin-bottom: 6px; border-radius: 7px;
+    background: var(--panel-2); border-left: 4px solid var(--accent);
+  }
+  .tok-key { font-family: ui-monospace, monospace; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+  .chip {
+    font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700;
+    padding: 2px 6px; border-radius: 999px; border: 1px solid currentColor;
+  }
+  .chip.new { box-shadow: 0 0 8px currentColor; }
+  .chip.junk { color: #fca5a5; border-color: #ef444488; text-decoration: line-through; }
+  svg { width: 100%; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 700; font-size: 11.5px; text-transform: uppercase; }
+  td.mono { font-family: ui-monospace, monospace; font-weight: 700; }
+  td.num { text-align: right; font-weight: 800; color: var(--ok); }
+  tr.curr td { background: rgba(56,189,248,0.12); }
+  .steps { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .dot {
+    width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border);
+    display: grid; place-items: center; font-size: 12px; font-weight: 700; cursor: pointer;
+    color: var(--muted); background: var(--panel-2);
+  }
+  .dot.done { background: #14532d; border-color: var(--ok); color: #dcfce7; }
+  .dot.curr { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>AgentWazuh — Thực Thể, Tăng Điểm & Trọng Số</h1>
+    <div class="btns">
+      <button id="bExt" class="active">Bên ngoài (FortiGate + Web)</button>
+      <button id="bInt">Bên trong (WIN-01 + Malware)</button>
+      <button id="bPrev">◀</button>
+      <button id="bPlay" class="play">▶ Chạy</button>
+      <button id="bNext">▶</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <aside class="card">
+      <div class="title"><span>9 Mã Thực Thể</span><span style="color:var(--ok)">● Khớp</span></div>
+      <div id="tokList"></div>
+      <div class="title" style="margin-top:10px;"><span>Đã lọc bỏ</span><span style="color:var(--bad)">✕</span></div>
+      <div class="chips" style="justify-content:flex-start;">
+        <span class="chip junk">0.0.0.0</span>
+        <span class="chip junk">127.0.0.1</span>
+        <span class="chip junk">::1</span>
+        <span class="chip junk">system</span>
+        <span class="chip junk">root</span>
+        <span class="chip junk">unknown</span>
+      </div>
+    </aside>
+
+    <main class="right">
+      <section class="card">
+        <div class="title">
+          <span>Biểu Đồ Tăng Điểm Ưu Tiên (Priority Score)</span>
+          <span id="scoreNow" style="color:var(--accent);font-size:14px;">0 / 100</span>
+        </div>
+        <svg id="chartSvg" viewBox="0 0 720 210"></svg>
+        <div class="steps" id="stepDots"></div>
+      </section>
+
+      <section class="card">
+        <div class="title">
+          <span>Bảng Trọng Số Nối Cạnh</span>
+          <span id="incId" style="font-family:monospace;color:var(--accent);"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Bước</th>
+              <th>Cặp cảnh báo</th>
+              <th>Thực thể khớp</th>
+              <th style="text-align:right;">Trọng số</th>
+            </tr>
+          </thead>
+          <tbody id="weightBody"></tbody>
+        </table>
+      </section>
+    </main>
+  </div>
+
+<script>
+const META = [
+  { key: "ip:",       color: "#38bdf8" },
+  { key: "agent:",    color: "#34d399" },
+  { key: "agent-id:", color: "#2dd4bf" },
+  { key: "user:",     color: "#fbbf24" },
+  { key: "host:",     color: "#a78bfa" },
+  { key: "file:",     color: "#fb923c" },
+  { key: "stem:",     color: "#f472b6" },
+  { key: "hash:",     color: "#f87171" },
+  { key: "domain:",   color: "#818cf8" },
+];
+
+const DATA = {
+  external: {
+    id: "INC-ACDE9B6ECB3E",
+    steps: [
+      { label: "B1 · 100105", score: 18, tokens: ["ip:203.0.113.10", "host:FGT-SOC", "agent-id:000"] },
+      { label: "B2 · 100106", score: 42, tokens: ["ip:203.0.113.10", "agent:WEB-01", "agent-id:002", "host:web-01"] },
+      { label: "B3 · 100102", score: 65, tokens: ["ip:203.0.113.10", "agent:WEB-01", "user:admin", "file:portal_access.log", "stem:portal_access"] },
+      { label: "B4 · 100111", score: 81, tokens: ["ip:203.0.113.10", "agent:WEB-01", "user:admin", "domain:web.dmz.local"] },
+    ],
+    weights: [
+      { step: 2, pair: "100105 ↔ 100106", key: "ip:203.0.113.10", w: "+0.50" },
+      { step: 3, pair: "100106 ↔ 100102", key: "ip + agent:WEB-01", w: "+0.85" },
+      { step: 3, pair: "100105 ↔ 100102", key: "ip:203.0.113.10 (×0.96)", w: "+0.48" },
+      { step: 4, pair: "100102 ↔ 100111", key: "user:admin + ip", w: "+0.90" },
+      { step: 4, pair: "100106 ↔ 100111", key: "agent:WEB-01 (×0.92)", w: "+0.72" },
+    ]
+  },
+  internal: {
+    id: "INC-AF41F49FB20A",
+    steps: [
+      { label: "B1 · 100051", score: 24, tokens: ["agent:WIN-01", "agent-id:001", "user:nhanvien", "file:safe-file.zip", "stem:safe-file", "domain:gofile.io"] },
+      { label: "B2 · 554",    score: 58, tokens: ["agent:WIN-01", "host:WIN-01", "file:safe-file.txt", "stem:safe-file", "hash:44d88612..."] },
+      { label: "B3 · 100050", score: 79, tokens: ["agent:WIN-01", "file:safe-file.txt", "stem:safe-file", "hash:44d88612..."] },
+      { label: "B4 · 100105", score: 91, tokens: ["ip:10.10.10.10", "host:FGT-SOC", "domain:gofile.io"] },
+    ],
+    weights: [
+      { step: 2, pair: "100051 ↔ 554",    key: "stem:safe-file + agent", w: "+0.78" },
+      { step: 3, pair: "554 ↔ 100050",    key: "hash:44d88612...", w: "+0.95" },
+      { step: 3, pair: "100051 ↔ 100050", key: "stem:safe-file (×0.95)", w: "+0.62" },
+      { step: 4, pair: "100051 ↔ 100105", key: "domain:gofile.io", w: "+0.55" },
+      { step: 4, pair: "100050 ↔ 100105", key: "WIN-01 → FGT-SOC", w: "+0.52" },
+    ]
+  }
+};
+
+let key = "external", step = 4, timer = null;
+
+function render() {
+  const sc = DATA[key];
+  const visible = sc.steps.slice(0, step);
+  const newest = new Set(sc.steps[step - 1].tokens);
+
+  // 1. 9 Entity Tokens
+  const map = {}; META.forEach(m => map[m.key] = new Set());
+  visible.forEach(s => s.tokens.forEach(t => {
+    const m = META.find(x => t.startsWith(x.key));
+    if (m) map[m.key].add(t.slice(m.key.length));
+  }));
+  document.getElementById("tokList").innerHTML = META.map(m => {
+    const vals = Array.from(map[m.key]);
+    const chips = vals.length
+      ? vals.map(v => `<span class="chip ${newest.has(m.key + v) ? 'new' : ''}" style="color:${m.color}">${v}</span>`).join("")
+      : `<span style="color:#475569;font-size:11px;">—</span>`;
+    return `<div class="tok-row" style="border-left-color:${m.color}">
+      <span class="tok-key" style="color:${m.color}">${m.key}</span>
+      <div class="chips">${chips}</div>
+    </div>`;
+  }).join("");
+
+  // 2. Score Growth Line Chart
+  const svg = document.getElementById("chartSvg");
+  const padL = 48, padR = 26, padT = 22, padB = 34, W = 720, H = 210;
+  const cw = W - padL - padR, ch = H - padT - padB;
+  const xPos = i => padL + (cw * i) / (sc.steps.length - 1);
+  const yPos = v => padT + ch * (1 - v / 100);
+
+  let out = "";
+  [0, 25, 50, 75, 100].forEach(g => {
+    const y = yPos(g);
+    out += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#223052" stroke-dasharray="4 4"/>`;
+    out += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">${g}</text>`;
+  });
+  const pts = visible.map((s, i) => `${xPos(i)},${yPos(s.score)}`).join(" ");
+  const area = `${xPos(0)},${yPos(0)} ${pts} ${xPos(visible.length - 1)},${yPos(0)}`;
+  out += `<polygon points="${area}" fill="#38bdf8" fill-opacity="0.14"/>`;
+  out += `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  sc.steps.forEach((s, i) => {
+    const x = xPos(i), y = yPos(s.score), active = i < step, curr = i === step - 1;
+    out += `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="${active ? '#cbd5e1' : '#475569'}" font-size="11" font-weight="600">${s.label}</text>`;
+    if (active) {
+      out += `<circle cx="${x}" cy="${y}" r="${curr ? 7 : 5}" fill="${curr ? '#22c55e' : '#38bdf8'}" stroke="#0b1020" stroke-width="2"/>`;
+      out += `<text x="${x}" y="${y - 12}" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">${s.score}</text>`;
+    }
+  });
+  svg.innerHTML = out;
+  document.getElementById("scoreNow").textContent = `${sc.steps[step - 1].score} / 100`;
+  document.getElementById("incId").textContent = sc.id;
+
+  // 3. Step dots
+  document.getElementById("stepDots").innerHTML = sc.steps.map((_, i) => {
+    const s = i + 1;
+    return `<div class="dot ${s === step ? 'curr' : (s < step ? 'done' : '')}" data-s="${s}">${s}</div>`;
+  }).join("");
+  document.querySelectorAll(".dot").forEach(d => {
+    d.onclick = () => { stop(); step = Number(d.dataset.s); render(); };
+  });
+
+  // 4. Weight table
+  document.getElementById("weightBody").innerHTML = sc.weights
+    .filter(w => w.step <= step)
+    .map(w => `<tr class="${w.step === step ? 'curr' : ''}">
+      <td>B${w.step}</td>
+      <td class="mono">${w.pair}</td>
+      <td class="mono">${w.key}</td>
+      <td class="num">${w.w}</td>
+    </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;text-align:center;">Chưa có cạnh nối ở Bước 1</td></tr>`;
+}
+
+function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("bPlay").textContent = "▶ Chạy"; }
+document.getElementById("bExt").onclick = () => { stop(); key = "external"; step = 4; bExt.classList.add("active"); bInt.classList.remove("active"); render(); };
+document.getElementById("bInt").onclick = () => { stop(); key = "internal"; step = 4; bInt.classList.add("active"); bExt.classList.remove("active"); render(); };
+document.getElementById("bPrev").onclick = () => { stop(); step = Math.max(1, step - 1); render(); };
+document.getElementById("bNext").onclick = () => { stop(); step = Math.min(4, step + 1); render(); };
+document.getElementById("bPlay").onclick = () => {
+  if (timer) return stop();
+  step = 1; render();
+  document.getElementById("bPlay").textContent = "⏸ Dừng";
+  timer = setInterval(() => { if (step >= 4) return stop(); step++; render(); }, 1200);
+};
+render();
+</script>
+</body>
+</html>

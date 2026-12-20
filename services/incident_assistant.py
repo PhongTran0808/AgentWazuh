@@ -640,6 +640,24 @@ Hệ thống chưa thể đối chiếu Rule `{rid}` với ruleset Wazuh Manager
             if mcp_extension.exists():
                 tool_flags += ["--extension", str(mcp_extension)]
 
+            def _build_ip_mask_proof(anon: IPAnonymizer, raw_text: str, masked_text: str) -> Dict[str, Any]:
+                # Pick first non-empty line containing any real IP so the UI shows a crisp 1-line comparison
+                raw_line = ""
+                masked_line = ""
+                real_ips = list(anon.real_to_alias.keys())
+                if real_ips:
+                    for ln in (raw_text or "").splitlines():
+                        if any(ip in ln for ip in real_ips):
+                            raw_line = ln.strip()[:220]
+                            masked_line = anon.anonymize_text(raw_line)
+                            break
+                return {
+                    "count": len(anon.real_to_alias),
+                    "mapping": dict(anon.real_to_alias),
+                    "original": raw_line,
+                    "masked": masked_line,
+                }
+
             def _try_pi_run(mod_name: Optional[str]) -> Optional[str]:
                 pi_anonymizer = IPAnonymizer()
                 safe_pi_prompt = pi_anonymizer.anonymize_text(full_prompt)
@@ -653,6 +671,7 @@ Hệ thống chưa thể đối chiếu Rule `{rid}` với ruleset Wazuh Manager
                     stdout_str = result.stdout.strip()
                     if result.returncode == 0 and stdout_str and "unsupported_api_for_model" not in stdout_str and not stdout_str.startswith("Error:"):
                         execution_meta["ip_anonymized_count"] = len(pi_anonymizer.real_to_alias)
+                        execution_meta["ip_anonymization"] = _build_ip_mask_proof(pi_anonymizer, full_prompt, safe_pi_prompt)
                         return pi_anonymizer.deanonymize_text(stdout_str)
                     err_msg = (result.stderr or "").strip() or stdout_str[:200]
                     logger.warning(f"Pi CLI with model '{mod_name}' returned code {result.returncode}: {err_msg}")
@@ -730,6 +749,7 @@ Hệ thống chưa thể đối chiếu Rule `{rid}` với ruleset Wazuh Manager
                                     execution_meta["fallback_chain"] = list(fallback_history)
                                     execution_meta["provider"] = "gemini_api"
                                     execution_meta["ip_anonymized_count"] = len(anonymizer.real_to_alias)
+                                    execution_meta["ip_anonymization"] = _build_ip_mask_proof(anonymizer, full_prompt, safe_cloud_prompt)
                                     return part_text
                         fallback_history.append(f"gemini_api:{g_mod}:http_{resp.status_code}")
                     except Exception as gem_err:
@@ -794,6 +814,7 @@ Hệ thống chưa thể đối chiếu Rule `{rid}` với ruleset Wazuh Manager
                                     execution_meta["fallback_chain"] = list(fallback_history)
                                     execution_meta["provider"] = provider_name.lower()
                                     execution_meta["ip_anonymized_count"] = len(anonymizer.real_to_alias)
+                                    execution_meta["ip_anonymization"] = _build_ip_mask_proof(anonymizer, full_prompt, safe_cloud_prompt)
                                     return content_text
                         fallback_history.append(f"openrouter_openai:{or_mod}:http_{resp.status_code}")
                     except Exception as or_err:
@@ -1894,6 +1915,7 @@ RÀNG BUỘC PHÂN TÍCH (STRICT GROUNDING & ZERO HALLUCINATION):
             },
             "raw_wazuh": evidence_alerts,
             "normalized_by_python": normalized_alerts,
+            "ip_anonymization": execution_meta.get("ip_anonymization"),
             "ai_analysis": {
                 "intent": chat_intent,
                 "threat_classification": threat_class,

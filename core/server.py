@@ -202,6 +202,7 @@ PROTECTED_STATIC_HTML = {
     "/static/network_map.html",
     "/static/device_inventory.html",
     "/static/api_inspector.html",
+    "/static/correlation_graph.html",
 }
 CONFIG_DIR = BASE_DIR / "config"
 KNOWN_DEVICES_PATH = CONFIG_DIR / "known_devices.json"
@@ -1281,6 +1282,12 @@ async def serve_network_map(request: Request):
     if not get_current_session(request):
         return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
     return FileResponse(str(WEB_DIR / "network_map.html"))
+
+@app.get("/correlation-graph", response_class=HTMLResponse)
+async def serve_correlation_graph(request: Request):
+    if not get_current_session(request):
+        return RedirectResponse(url="/login", status_code=status.HTTP_302_FOUND)
+    return FileResponse(str(WEB_DIR / "correlation_graph.html"))
 
 @app.get("/device-inventory", response_class=HTMLResponse)
 async def serve_device_inventory(request: Request):

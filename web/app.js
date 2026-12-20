@@ -1846,10 +1846,22 @@ document.addEventListener("DOMContentLoaded", () => {
         else if (tClass === "SUSPICIOUS" || tClass === "HIGH") riskBadge = `<span class="risk-badge risk-high">${tClass}</span>`;
         else if (tClass === "LOW_RISK" || tClass === "MEDIUM") riskBadge = `<span class="risk-badge risk-medium">${tClass}</span>`;
 
+        const ipMask = pipeline.ip_anonymization || null;
+        const ipMaskHtml = (ipMask && ipMask.count > 0) ? `
+            <details class="evidence-trace" open>
+                <summary>Ẩn danh IP trước khi gửi model (${ipMask.count} IP)</summary>
+                <div style="display:grid;gap:6px;padding:8px 10px;font-size:12px;">
+                    <div><strong>Câu gốc:</strong> <code>${escapeHtml(ipMask.original || "—")}</code></div>
+                    <div><strong>Gửi lên model:</strong> <code>${escapeHtml(ipMask.masked || "—")}</code></div>
+                    <div><strong>Ánh xạ:</strong> <code>${escapeHtml(Object.entries(ipMask.mapping || {}).map(([k, v]) => `${k} → ${v}`).join(", "))}</code></div>
+                </div>
+            </details>` : "";
+
         evidenceDetail.innerHTML = `
             <div class="evidence-section evidence-pipeline-intro">
                 <h3><i class="fa-solid fa-route"></i> Dấu vết xử lý</h3>
                 <p class="metric-note">Minh chứng tuần tự từ dữ liệu Wazuh đến phân tích AI. Câu trả lời cuối cùng nằm trong chat chính.</p>
+                ${ipMaskHtml}
                 ${evidenceBlock("1 · Dữ liệu thô từ Wazuh", pipeline.raw_wazuh || (alertObj ? [alertObj] : []), true)}
                 ${evidenceBlock("2 · Bản ghi sau chuẩn hóa Python", pipeline.normalized_by_python || [], true)}
                 ${evidenceBlock("3 · Kết quả phân tích AI", pipeline.ai_analysis || {

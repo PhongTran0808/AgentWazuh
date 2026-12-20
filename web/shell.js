@@ -322,6 +322,7 @@
     const actions = [
       { label: "Bảng điều khiển", hint: "Trang", icon: "fa-gauge-high", href: "/dashboard" },
       { label: "Sơ đồ mạng", hint: "Trang", icon: "fa-network-wired", href: "/network-map" },
+      { label: "Đồ thị NetworkX", hint: "Trang", icon: "fa-diagram-project", href: "/correlation-graph" },
       { label: "Thiết bị", hint: "Trang", icon: "fa-server", href: "/device-inventory" },
       { label: "Gói tin API", hint: "Trang", icon: "fa-satellite-dish", href: "/api-inspector" },
     ];

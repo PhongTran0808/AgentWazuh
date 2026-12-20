@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AgentWazuh — Truy vết tương quan</title>
-    <meta name="description" content="Truy vết một sự cố: log thô, thực thể, mã băm SHA-256, đồ thị NetworkX, trọng số nối cạnh và quá trình tăng Priority Score.">
+    <meta name="description" content="Truy vết sự cố: log thô, thực thể, mã băm SHA-256, đồ thị NetworkX tối ưu và quá trình tăng Priority Score.">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -17,24 +17,57 @@
     <script src="/static/shell.js" defer></script>
 
     <style>
-        .cg { display: flex; flex-direction: column; gap: var(--space-xs); min-height: 0; }
-        .cg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
-        .cg-bar select { min-width: 360px; }
+        .cg { display: flex; flex-direction: column; gap: var(--space-xs); flex: 1 1 auto; height: 100%; min-height: 0; }
+        .cg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); flex: 0 0 auto; }
+        .cg-bar select { min-width: 340px; max-width: 520px; }
         .cg-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
                    border: 1px solid var(--rule); background: var(--paper-2); font-size: var(--text-xs); color: var(--ink-2); }
         .cg-pill strong { color: var(--ink); font-family: var(--font-mono); }
         .cg-pill--demo { border-color: var(--medium); color: var(--medium); }
         .cg-pill--live { border-color: var(--ok); color: var(--ok); }
-        .cg-grid { display: grid; grid-template-columns: 300px minmax(420px, 1fr) 400px; gap: var(--space-xs); min-height: 620px; }
+
+        .cg-grid { display: grid; grid-template-columns: 300px minmax(440px, 1fr) 390px; gap: var(--space-xs); flex: 1 1 auto; min-height: 0; }
         .cg-card { background: var(--paper-2); border: 1px solid var(--rule); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-        .cg-card__head { padding: 10px 14px; border-bottom: 1px solid var(--rule-soft); font-size: var(--text-xs); font-weight: 700;
-                         letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .cg-card__body { padding: 10px 12px; overflow: auto; min-height: 0; flex: 1; }
+        .cg-card__head { padding: 8px 12px; border-bottom: 1px solid var(--rule-soft); font-size: var(--text-xs); font-weight: 700;
+                         letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
+        .cg-card__body { padding: 10px 12px; overflow: auto; min-height: 0; flex: 1 1 auto; }
         .cg-hint { font-size: var(--text-2xs); font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--ink-3); }
+
+        /* graph toolbar */
+        .cg-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; text-transform: none; letter-spacing: 0; font-weight: 500; }
+        .cg-mini-sel { height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper-3);
+                       color: var(--ink); font-size: 11.5px; cursor: pointer; }
+        .cg-mini-sel:hover { border-color: var(--accent-line); }
+        .cg-zgrp { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--paper-3); }
+        .cg-zbtn { height: 26px; min-width: 26px; padding: 0 7px; border: 0; border-right: 1px solid var(--rule); background: transparent;
+                   color: var(--ink-2); font-size: 11.5px; font-weight: 700; cursor: pointer; line-height: 1; }
+        .cg-zbtn:last-child { border-right: 0; }
+        .cg-zbtn:hover { background: var(--accent-soft); color: var(--ink); }
+
+        /* canvas graph container */
+        .cg-canvas-wrap { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden;
+                          background: radial-gradient(circle at 50% 45%, color-mix(in oklab, var(--paper-3) 55%, transparent), transparent 72%); }
+        #graphCanvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+        #graphCanvas.is-panning { cursor: grabbing; }
+        #graphCanvas.is-hover { cursor: pointer; }
+        .cg-tip { position: absolute; pointer-events: none; z-index: 20; max-width: 280px; padding: 8px 10px; border-radius: 8px;
+                  background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(56, 189, 248, 0.45); color: #e2e8f0;
+                  font-size: 11.5px; line-height: 1.4; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+        .cg-tip__h { font-family: var(--font-mono); font-weight: 700; color: #38bdf8; margin-bottom: 2px; }
+        .cg-tip__d { color: #f8fafc; font-weight: 600; margin-bottom: 2px; }
+        .cg-tip__m { color: #94a3b8; font-family: var(--font-mono); font-size: 10.5px; }
+        .cg-loading { position: absolute; inset: 0; z-index: 15; display: grid; place-items: center;
+                      background: color-mix(in oklab, var(--paper-2) 72%, transparent); backdrop-filter: blur(2px);
+                      font-size: var(--text-sm); font-weight: 600; color: var(--ink-2); }
+        .cg-loading__box { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 999px;
+                           background: var(--paper-3); border: 1px solid var(--rule); box-shadow: 0 4px 14px rgba(0,0,0,.22); }
+        .cg-graph-foot { position: absolute; left: 10px; bottom: 8px; pointer-events: none; font-size: 10.5px; color: var(--ink-3);
+                         background: color-mix(in oklab, var(--paper-2) 82%, transparent); padding: 2px 8px; border-radius: 999px;
+                         border: 1px solid var(--rule-soft); }
 
         /* log timeline */
         .tl-item { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; padding: 8px 8px; border-radius: 8px; cursor: pointer;
-                   border: 1px solid transparent; align-items: start; }
+                   border: 1px solid transparent; align-items: start; content-visibility: auto; contain-intrinsic-size: 58px; }
         .tl-item:hover { background: var(--paper-3); }
         .tl-item.is-sel { background: var(--accent-soft); border-color: var(--accent-line); }
         .tl-idx { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700;
@@ -47,9 +80,13 @@
         .lvl--medium { background: var(--medium-soft); color: var(--medium); }
         .lvl--low { background: var(--low-soft); color: var(--low); }
         .tl-delta { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--ok); white-space: nowrap; padding-top: 2px; }
+        .tl-more-btn { width: 100%; margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--accent-line);
+                       background: var(--accent-soft); color: var(--accent); font-size: var(--text-xs); font-weight: 700; cursor: pointer; }
+        .tl-more-btn:hover { filter: brightness(1.1); }
+        .tl-more-btn:disabled { opacity: 0.6; cursor: wait; }
 
         /* center */
-        .cg-center { display: grid; grid-template-rows: 1.25fr 1fr; gap: var(--space-xs); min-height: 0; }
+        .cg-center { display: grid; grid-template-rows: 1.55fr 0.85fr; gap: var(--space-xs); min-height: 0; }
         .cg-svg { width: 100%; height: 100%; display: block; }
         .cg-svg text { font-family: var(--font-ui); }
 
@@ -60,11 +97,10 @@
         .flow__arrow { color: var(--ink-3); font-size: 11px; }
         .dsec { margin-bottom: 12px; }
         .dsec__t { font-size: var(--text-xs); font-weight: 700; color: var(--ink-2); margin-bottom: 5px; display: flex; gap: 6px; align-items: center; }
-        .dsec__t i { color: var(--accent); }
         .dsec__n { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 11px;
                    display: grid; place-items: center; font-weight: 800; }
         pre.rawlog { margin: 0; padding: 9px 11px; background: var(--paper-sunk); border: 1px solid var(--rule-soft); border-radius: 8px;
-                     font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; max-height: 170px; overflow: auto; }
+                     font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; max-height: 190px; overflow: auto; }
         .chips { display: flex; flex-wrap: wrap; gap: 5px; }
         .chip { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; border: 1px solid currentColor;
                 background: color-mix(in oklab, currentColor 10%, transparent); }
@@ -72,29 +108,19 @@
                 border-radius: 8px; word-break: break-all; color: var(--ink-2); }
         .hash b { color: var(--accent); }
         .note { font-size: var(--text-2xs); color: var(--ink-3); margin-top: 4px; line-height: 1.45; }
-        .mini-edge { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 6px 8px; border: 1px solid var(--rule-soft); border-radius: 8px; margin-bottom: 5px; font-size: var(--text-xs); }
+        .mini-edge { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 6px 8px; border: 1px solid var(--rule-soft); border-radius: 8px; margin-bottom: 5px; font-size: var(--text-xs); cursor: pointer; }
+        .mini-edge:hover { background: var(--paper-3); border-color: var(--accent-line); }
         .mini-edge__w { font-family: var(--font-mono); font-weight: 800; color: var(--ok); }
+        .inline-more { width: 100%; margin-top: 4px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper-3);
+                       color: var(--ink-2); font-size: var(--text-xs); font-weight: 600; cursor: pointer; }
+        .inline-more:hover { border-color: var(--accent-line); color: var(--ink); }
 
-        /* bottom */
-        .cg-bottom { display: grid; grid-template-columns: 420px 1fr; gap: var(--space-xs); }
-        .wbar { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin-bottom: 9px; align-items: end; }
-        .wbar__label { font-size: var(--text-xs); color: var(--ink-2); font-weight: 600; }
-        .wbar__val { text-align: right; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 700; color: var(--ink); }
-        .wbar__track { grid-column: 1 / -1; height: 7px; border-radius: 99px; background: var(--paper-3); overflow: hidden; }
-        .wbar__fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--ok)); }
-        .formula { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--paper-sunk); border: 1px solid var(--rule-soft);
-                   font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); }
-        .formula b { color: var(--ok); font-size: 14px; }
-        table.wt { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
-        table.wt th { text-align: left; padding: 6px 8px; color: var(--ink-3); font-size: var(--text-2xs); text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--rule); }
-        table.wt td { padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); vertical-align: middle; }
-        table.wt tr.is-hot td { background: var(--accent-soft); }
-        .w-cell { display: flex; align-items: center; gap: 8px; min-width: 120px; }
-        .w-cell__bar { flex: 1; height: 6px; border-radius: 99px; background: var(--paper-3); overflow: hidden; }
-        .w-cell__bar i { display: block; height: 100%; background: var(--ok); }
-        .w-cell__n { font-family: var(--font-mono); font-weight: 800; color: var(--ok); width: 40px; text-align: right; }
         .empty { color: var(--ink-3); font-size: var(--text-sm); padding: 18px 6px; text-align: center; }
-        @media (max-width: 1300px) { .cg-grid { grid-template-columns: 1fr; } .cg-bottom { grid-template-columns: 1fr; } .cg-center { grid-template-rows: 380px 260px; } }
+        @media (max-width: 1300px) {
+            .cg { height: auto; }
+            .cg-grid { grid-template-columns: 1fr; }
+            .cg-center { grid-template-rows: 420px 240px; }
+        }
     </style>
 </head>
 <body class="app" data-page="correlation-graph">
@@ -154,7 +180,9 @@
             <div class="cg">
 
                 <div class="cg-bar">
-                    <select id="incSelect" class="input" aria-label="Chọn sự cố"></select>
+                    <select id="incSelect" class="input" aria-label="Chọn sự cố">
+                        <option>Đang tải danh sách sự cố…</option>
+                    </select>
                     <span class="cg-pill" id="pPrio">Priority <strong>—</strong></span>
                     <span class="cg-pill" id="pEvid">Bằng chứng <strong>—</strong></span>
                     <span class="cg-pill" id="pNodes">Log <strong>—</strong></span>
@@ -169,15 +197,42 @@
                         <div class="cg-card__body" id="tlList"></div>
                     </section>
 
-                    <!-- CENTER: NetworkX graph + score growth -->
+                    <!-- CENTER: NetworkX Canvas graph + score growth -->
                     <div class="cg-center">
                         <section class="cg-card">
-                            <div class="cg-card__head"><span>Đồ thị NetworkX</span><span class="cg-hint">nút = log · cạnh = thực thể dùng chung · độ dày = trọng số</span></div>
-                            <div class="cg-card__body" style="padding:4px;"><svg id="graphSvg" class="cg-svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet"></svg></div>
+                            <div class="cg-card__head">
+                                <span>Đồ thị NetworkX</span>
+                                <div class="cg-tools">
+                                    <select id="nodeLimitSel" class="cg-mini-sel" title="Số lượng log tải vào đồ thị">
+                                        <option value="12" selected>12 log (Nhanh)</option>
+                                        <option value="24">24 log</option>
+                                        <option value="40">40 log</option>
+                                        <option value="80">Tất cả (tối đa 80)</option>
+                                    </select>
+                                    <select id="edgeModeSel" class="cg-mini-sel" title="Chế độ hiển thị cạnh nối">
+                                        <option value="smart" selected>Cạnh chính (Tối ưu)</option>
+                                        <option value="focus">Chỉ nút đang chọn</option>
+                                        <option value="all">Tất cả cạnh</option>
+                                    </select>
+                                    <div class="cg-zgrp">
+                                        <button type="button" class="cg-zbtn" id="btnZoomIn" title="Phóng to">+</button>
+                                        <button type="button" class="cg-zbtn" id="btnZoomOut" title="Thu nhỏ">−</button>
+                                        <button type="button" class="cg-zbtn" id="btnZoomFit" title="Căn vừa khung">Fit</button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="cg-canvas-wrap" id="graphWrap">
+                                <canvas id="graphCanvas"></canvas>
+                                <div id="graphTooltip" class="cg-tip hidden"></div>
+                                <div id="graphLoading" class="cg-loading hidden">
+                                    <span class="cg-loading__box"><i class="fa-solid fa-spinner fa-spin"></i><span>Đang tải đồ thị NetworkX…</span></span>
+                                </div>
+                                <div class="cg-graph-foot">Cuộn: zoom · Kéo: di chuyển · Nháy đúp: căn vừa · Bấm nút để xem chi tiết</div>
+                            </div>
                         </section>
                         <section class="cg-card">
                             <div class="cg-card__head"><span>Priority Score tăng theo từng log</span><span class="cg-hint">tính lại bằng score_priority() sau mỗi log</span></div>
-                            <div class="cg-card__body" style="padding:4px;"><svg id="scoreSvg" class="cg-svg" viewBox="0 0 640 220" preserveAspectRatio="xMidYMid meet"></svg></div>
+                            <div class="cg-card__body" style="padding:4px;"><svg id="scoreSvg" class="cg-svg" viewBox="0 0 640 200" preserveAspectRatio="xMidYMid meet"></svg></div>
                         </section>
                     </div>
 
@@ -185,17 +240,6 @@
                     <section class="cg-card">
                         <div class="cg-card__head"><span>Từ log thô đến điểm số</span><span class="cg-hint" id="detTag"></span></div>
                         <div class="cg-card__body" id="detail"></div>
-                    </section>
-                </div>
-
-                <div class="cg-bottom">
-                    <section class="cg-card">
-                        <div class="cg-card__head"><span>Cấu thành Priority Score</span></div>
-                        <div class="cg-card__body" id="breakdown"></div>
-                    </section>
-                    <section class="cg-card">
-                        <div class="cg-card__head"><span>Bảng trọng số nối cạnh</span><span class="cg-hint">W = Σ trọng số thực thể × suy giảm thời gian</span></div>
-                        <div class="cg-card__body" id="edgeTable" style="padding:0;"></div>
                     </section>
                 </div>
             </div>
@@ -208,16 +252,77 @@
         "ip": "#38bdf8", "agent": "#34d399", "agent-id": "#2dd4bf", "user": "#fbbf24", "host": "#a78bfa",
         "file": "#fb923c", "stem": "#f472b6", "hash": "#f87171", "domain": "#818cf8"
     };
+    const MAX_CACHE = 24;
+    const DETAIL_EDGE_PAGE = 10;
+
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const lvlClass = l => l >= 12 ? "critical" : l >= 8 ? "high" : l >= 5 ? "medium" : "low";
-    const lvlColor = l => l >= 12 ? "var(--critical)" : l >= 8 ? "var(--high)" : l >= 5 ? "var(--medium)" : "var(--low)";
     const entColor = tok => ENTITY_COLORS[tok.split(":")[0]] || "#94a3b8";
     const chip = tok => `<span class="chip" style="color:${entColor(tok)}">${esc(tok)}</span>`;
     const timeOf = t => { const d = new Date(t); return isNaN(d) ? esc(t || "") : d.toLocaleTimeString("vi-VN", { hour12: false }); };
 
-    let trace = null, selected = 0;
+    // Resolve CSS custom properties for HTML5 Canvas (canvas cannot parse var(--...))
+    let themeColors = {};
+    function refreshThemeColors() {
+        const cs = getComputedStyle(document.documentElement);
+        const pick = (k, fb) => cs.getPropertyValue(k).trim() || fb;
+        themeColors = {
+            critical: pick("--critical", "#f43f5e"),
+            high: pick("--high", "#fb923c"),
+            medium: pick("--medium", "#facc15"),
+            low: pick("--low", "#38bdf8"),
+            accent: pick("--accent", "#38bdf8"),
+            ok: pick("--ok", "#22c55e"),
+            edgeBase: "#64748b",
+            nodeFill: "#111827",
+            textMain: "#f8fafc",
+            textSub: "#94a3b8",
+            textDevice: "#cbd5e1",
+            badgeBg: "#0f172a",
+        };
+    }
+    const lvlColorHex = l => l >= 12 ? themeColors.critical : l >= 8 ? themeColors.high : l >= 5 ? themeColors.medium : themeColors.low;
 
-    /* ---------- sample trace (shown only when the server cannot be reached) ---------- */
+    /* ---------- state ---------- */
+    let liveMode = false;
+    let currentIncidentId = "";
+    let currentLimit = 12;
+    let edgeMode = "smart"; // "smart" | "focus" | "all"
+    let trace = null;
+    let selected = 0;
+    let hovered = -1;
+    let showAllDetailEdges = false;
+    let scoreMap = {};
+    let adjByNode = [];
+    let activeController = null;
+    const traceCache = new Map();
+
+    // Canvas camera & layout state
+    const wrapEl = document.getElementById("graphWrap");
+    const canvas = document.getElementById("graphCanvas");
+    const ctx = canvas.getContext("2d");
+    const tooltipEl = document.getElementById("graphTooltip");
+    const loadingEl = document.getElementById("graphLoading");
+
+    let viewW = 640, viewH = 360, dpr = 1;
+    let cam = { scale: 1, tx: 0, ty: 0 };
+    let nodePos = []; // [{ x, y, r }] in world coords
+    let rafId = 0;
+    let isDragging = false;
+    let dragMoved = false;
+    let dragStart = { x: 0, y: 0, tx: 0, ty: 0 };
+
+    /* ---------- cache helpers ---------- */
+    const cacheKeyOf = (id, limit, apiMode) => `${id}|${limit}|${apiMode}`;
+    function cacheSet(key, val) {
+        if (traceCache.has(key)) traceCache.delete(key);
+        traceCache.set(key, val);
+        if (traceCache.size > MAX_CACHE) {
+            traceCache.delete(traceCache.keys().next().value);
+        }
+    }
+
+    /* ---------- sample fallback ---------- */
     async function sha256(text) {
         const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
         return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -251,71 +356,179 @@
         ];
         return {
             incident_id: "INC-DEMO", priority_score: 46, evidence_coverage: 80, nodes, edges, demo: true,
+            total_alerts: nodes.length, loaded_nodes: nodes.length, max_loadable_nodes: nodes.length, has_more: false,
+            total_edges: edges.length, displayed_edges: edges.length, edge_mode: "smart",
             score_steps: [32, 44, 45, 46].map((score, i) => ({ k: i + 1, node_index: i, score })),
-            score_components: [
-                { label: "W1 · Mức nghiêm trọng cao nhất", value: 30, max: 45 }, { label: "W2 · Độ phủ MITRE ATT&CK", value: 0, max: 15 },
-                { label: "W3 · Tần suất lặp (log10)", value: 3.61, max: 10 }, { label: "W4 · Mức trọng yếu tài sản", value: 2, max: 10 },
-                { label: "W5 · Độ phủ bằng chứng tương quan", value: 10, max: 10 }, { label: "W6 · Giai đoạn Kill-Chain", value: 0, max: 10 },
-            ],
         };
     }
 
     /* ---------- data loading ---------- */
-    async function getJson(url) {
-        const r = await fetch(url, { credentials: "same-origin" });
+    async function getJson(url, signal) {
+        const r = await fetch(url, { credentials: "same-origin", signal });
         if (!r.ok) throw new Error(`${r.status}`);
         return r.json();
     }
-    async function loadList() {
+    function populateSelect(groups, want) {
+        const sel = document.getElementById("incSelect");
+        sel.innerHTML = groups.map(g =>
+            `<option value="${esc(g.incident_id)}">${esc(g.incident_id)} · Priority ${g.priority_score ?? "—"} · ${g.alert_count} cảnh báo · ${esc(g.entity || "")}</option>`).join("");
+        if (want && groups.some(g => g.incident_id === want)) sel.value = want;
+        return sel.value;
+    }
+    async function loadList(want) {
         const sel = document.getElementById("incSelect");
         try {
-            const data = await getJson("/api/wazuh/alerts/correlated?range=24h&limit=60");
-            const groups = (data.groups || []).filter(g => (g.involved_alerts || 0) >= 2);
+            const data = await getJson("/api/wazuh/alerts/correlated/summary?range=24h&limit=60&min_alerts=2");
+            const groups = (data.groups || []).filter(g => (g.involved_alerts || g.alert_count || 0) >= 2);
             if (!groups.length) throw new Error("empty");
-            sel.innerHTML = groups.map(g =>
-                `<option value="${esc(g.incident_id)}">${esc(g.incident_id)} · Priority ${g.priority_score ?? "—"} · ${g.alert_count} cảnh báo · ${esc(g.entity || "")}</option>`).join("");
-            const want = new URLSearchParams(location.search).get("incident");
-            if (want && groups.some(g => g.incident_id === want)) sel.value = want;
-            return true;
-        } catch (e) {
-            sel.innerHTML = `<option value="demo">INC-DEMO · dữ liệu mẫu (không kết nối được server)</option>`;
-            return false;
+            return { live: true, id: populateSelect(groups, want) };
+        } catch (_) {
+            try {
+                const data = await getJson("/api/wazuh/alerts/correlated?range=24h&limit=60&source=db");
+                const groups = (data.groups || []).filter(g => (g.involved_alerts || 0) >= 2);
+                if (!groups.length) throw new Error("empty");
+                return { live: true, id: populateSelect(groups, want) };
+            } catch (__) {
+                sel.innerHTML = `<option value="demo">INC-DEMO · dữ liệu mẫu (không kết nối được server)</option>`;
+                return { live: false, id: "demo" };
+            }
         }
-    }
-    async function loadTrace(id, live) {
-        if (live) {
-            try { const d = await getJson(`/api/wazuh/alerts/correlated/${encodeURIComponent(id)}/trace`); trace = d.trace; trace.demo = false; }
-            catch (e) { trace = await sampleTrace(); }
-        } else {
-            trace = await sampleTrace();
-        }
-        selected = 0;
-        renderAll();
     }
 
-    /* ---------- render ---------- */
-    function scoreByNode() {
-        const m = {}; let prev = 0;
-        (trace.score_steps || []).forEach(s => { m[s.node_index] = { score: s.score, delta: s.score - prev }; prev = s.score; });
-        return m;
+    function setLoading(on) {
+        loadingEl.classList.toggle("hidden", !on);
+        const moreBtn = document.getElementById("tlMoreBtn");
+        if (moreBtn) moreBtn.disabled = on;
     }
-    function renderAll() {
-        const n = trace.nodes.length, e = trace.edges.length;
+
+    async function loadTrace(id, live, opts = {}) {
+        const limit = opts.limit ?? currentLimit;
+        const apiMode = edgeMode === "all" ? "all" : "smart";
+        const keepSelected = Boolean(opts.keepSelected);
+        const skipFit = Boolean(opts.skipFit);
+        currentIncidentId = id;
+        currentLimit = limit;
+
+        if (!live || id === "demo") {
+            const s = await sampleTrace();
+            applyTrace(s, { keepSelected, skipFit });
+            return;
+        }
+
+        const key = cacheKeyOf(id, limit, apiMode);
+        if (traceCache.has(key)) {
+            const cached = traceCache.get(key);
+            cacheSet(key, cached); // LRU touch
+            applyTrace(cached, { keepSelected, skipFit });
+            return;
+        }
+
+        if (activeController) activeController.abort();
+        const ctrl = new AbortController();
+        activeController = ctrl;
+        setLoading(true);
+        try {
+            const d = await getJson(
+                `/api/wazuh/alerts/correlated/${encodeURIComponent(id)}/trace?limit=${limit}&edge_mode=${apiMode}`,
+                ctrl.signal
+            );
+            if (ctrl.signal.aborted) return;
+            const tr = d.trace;
+            tr.demo = false;
+            cacheSet(key, tr);
+            applyTrace(tr, { keepSelected, skipFit });
+        } catch (err) {
+            if (err && err.name === "AbortError") return;
+            const s = await sampleTrace();
+            applyTrace(s, { keepSelected: false, skipFit: false });
+        } finally {
+            if (activeController === ctrl) {
+                activeController = null;
+                setLoading(false);
+            }
+        }
+    }
+
+    function applyTrace(tr, opts = {}) {
+        trace = tr;
+        if (!opts.keepSelected || selected >= trace.nodes.length) selected = 0;
+        hovered = -1;
+        showAllDetailEdges = false;
+
+        // Precompute score delta map
+        scoreMap = {};
+        let prev = 0;
+        (trace.score_steps || []).forEach(s => {
+            scoreMap[s.node_index] = { score: s.score, delta: s.score - prev };
+            prev = s.score;
+        });
+
+        // Precompute adjacency list for O(deg) hover/selection & detail rendering
+        adjByNode = Array.from({ length: trace.nodes.length }, () => []);
+        for (const ed of trace.edges) {
+            if (adjByNode[ed.from]) adjByNode[ed.from].push(ed);
+            if (adjByNode[ed.to]) adjByNode[ed.to].push(ed);
+        }
+        for (const list of adjByNode) {
+            list.sort((a, b) => b.weight - a.weight);
+        }
+
+        renderPills();
+        renderTimeline();
+        computeLayout();
+        if (!opts.skipFit) fitView();
+        else scheduleDraw();
+        renderScore();
+        renderDetail();
+    }
+
+    /* ---------- header pills ---------- */
+    function renderPills() {
+        const n = trace.nodes.length;
+        const totalAlerts = trace.total_alerts ?? n;
+        const eDisp = trace.displayed_edges ?? trace.edges.length;
+        const eTotal = trace.total_edges ?? eDisp;
+
         document.getElementById("pPrio").innerHTML = `Priority <strong>${trace.priority_score ?? "—"} / 100</strong>`;
         document.getElementById("pEvid").innerHTML = `Bằng chứng <strong>${trace.evidence_coverage != null ? trace.evidence_coverage + "%" : "—"}</strong>`;
-        document.getElementById("pNodes").innerHTML = `Log <strong>${n}</strong>`;
-        document.getElementById("pEdges").innerHTML = `Cạnh nối <strong>${e}</strong>`;
+        document.getElementById("pNodes").innerHTML = totalAlerts > n
+            ? `Log <strong>${n} / ${totalAlerts}</strong>`
+            : `Log <strong>${n}</strong>`;
+        document.getElementById("pEdges").innerHTML = eTotal > eDisp
+            ? `Cạnh nối <strong>${eDisp} / ${eTotal}</strong>`
+            : `Cạnh nối <strong>${eDisp}</strong>`;
         const src = document.getElementById("pSrc");
         src.className = "cg-pill " + (trace.demo ? "cg-pill--demo" : "cg-pill--live");
         src.textContent = trace.demo ? "Dữ liệu mẫu" : "Dữ liệu thật từ Wazuh";
-        renderTimeline(); renderGraph(); renderScore(); renderDetail(); renderBreakdown(); renderEdges();
     }
-    function select(i) { selected = i; renderTimeline(); renderGraph(); renderScore(); renderDetail(); renderEdges(); }
 
+    /* ---------- selection (incremental, zero full-DOM rebuild) ---------- */
+    function select(i, scrollTimeline = true) {
+        if (!trace || i < 0 || i >= trace.nodes.length) return;
+        const prev = selected;
+        selected = i;
+        showAllDetailEdges = false;
+
+        if (prev !== i) {
+            const tl = document.getElementById("tlList");
+            const oldEl = tl.querySelector(`.tl-item[data-i="${prev}"]`);
+            if (oldEl) oldEl.classList.remove("is-sel");
+            const newEl = tl.querySelector(`.tl-item[data-i="${i}"]`);
+            if (newEl) {
+                newEl.classList.add("is-sel");
+                if (scrollTimeline) newEl.scrollIntoView({ block: "nearest" });
+            }
+            updateScoreHighlight();
+        }
+        renderDetail();
+        scheduleDraw();
+    }
+
+    /* ---------- timeline ---------- */
     function renderTimeline() {
-        const sb = scoreByNode();
-        document.getElementById("tlList").innerHTML = trace.nodes.map(nd => {
-            const sc = sb[nd.index];
+        const tl = document.getElementById("tlList");
+        const itemsHtml = trace.nodes.map(nd => {
+            const sc = scoreMap[nd.index];
             return `<div class="tl-item ${nd.index === selected ? "is-sel" : ""}" data-i="${nd.index}">
                 <span class="tl-idx">${nd.index + 1}</span>
                 <div><div class="tl-title">${esc(nd.description || "Rule " + nd.rule_id)}</div>
@@ -324,45 +537,391 @@
                     <span class="lvl lvl--${lvlClass(nd.level)}">L${nd.level}</span>
                     ${sc ? `<span class="tl-delta">${sc.delta >= 0 ? "+" : ""}${sc.delta} → ${sc.score}</span>` : ""}
                 </div></div>`;
-        }).join("") || `<div class="empty">Không có log trong sự cố này.</div>`;
-        document.querySelectorAll(".tl-item").forEach(el => el.onclick = () => select(Number(el.dataset.i)));
+        }).join("");
+
+        let moreHtml = "";
+        if (trace.has_more) {
+            const remaining = Math.max(0, (trace.max_loadable_nodes || trace.nodes.length) - trace.nodes.length);
+            const nextAdd = Math.min(12, remaining);
+            moreHtml = `<button type="button" class="tl-more-btn" id="tlMoreBtn">Tải thêm +${nextAdd} log (còn ${remaining})</button>`;
+        }
+        tl.innerHTML = (itemsHtml || `<div class="empty">Không có log trong sự cố này.</div>`) + moreHtml;
     }
 
-    function renderGraph() {
-        const svg = document.getElementById("graphSvg");
-        const N = trace.nodes.length, cx = 320, cy = 175, R = Math.min(140, 70 + N * 18);
-        const pos = trace.nodes.map((_, i) => {
-            const a = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(N, 1);
-            return [cx + R * Math.cos(a) * 1.9, cy + R * Math.sin(a)];
-        });
-        let out = "";
-        trace.edges.forEach(ed => {
-            const [x1, y1] = pos[ed.from], [x2, y2] = pos[ed.to];
-            const hot = ed.from === selected || ed.to === selected;
-            out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${hot ? "#38bdf8" : "#475569"}" stroke-opacity="${hot ? 0.95 : 0.4}" stroke-width="${(1 + ed.weight * 4).toFixed(1)}" stroke-linecap="round"/>`;
-            if (hot) {
-                const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-                out += `<rect x="${mx - 20}" y="${my - 10}" width="40" height="19" rx="9" fill="#0f172a" stroke="#38bdf8"/>
-                        <text x="${mx}" y="${my + 4}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${ed.weight.toFixed(2)}</text>`;
+    // Delegated click handler (attached once)
+    document.getElementById("tlList").addEventListener("click", (e) => {
+        const moreBtn = e.target.closest("#tlMoreBtn");
+        if (moreBtn && trace && trace.has_more) {
+            const maxLoad = trace.max_loadable_nodes || 80;
+            const nextLimit = Math.min(maxLoad, currentLimit + 12);
+            syncLimitSelect(nextLimit);
+            loadTrace(currentIncidentId, liveMode, { limit: nextLimit, keepSelected: true, skipFit: false });
+            return;
+        }
+        const item = e.target.closest(".tl-item");
+        if (item) select(Number(item.dataset.i), false);
+    });
+
+    function syncLimitSelect(val) {
+        const sel = document.getElementById("nodeLimitSel");
+        const optVals = [...sel.options].map(o => Number(o.value));
+        const match = optVals.find(v => v === val);
+        if (match) {
+            sel.value = String(match);
+        } else {
+            let dyn = sel.querySelector('option[data-dyn="1"]');
+            if (!dyn) {
+                dyn = document.createElement("option");
+                dyn.dataset.dyn = "1";
+                sel.appendChild(dyn);
             }
-        });
-        trace.nodes.forEach((nd, i) => {
-            const [x, y] = pos[i], sel = i === selected, color = lvlColor(nd.level);
-            out += `<g class="gn" data-i="${i}" style="cursor:pointer">
-                <circle cx="${x}" cy="${y}" r="${sel ? 27 : 23}" fill="#111827" stroke="${color}" stroke-width="${sel ? 4 : 2.5}"/>
-                <text x="${x}" y="${y - 3}" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">${esc(nd.rule_id)}</text>
-                <text x="${x}" y="${y + 9}" text-anchor="middle" fill="#94a3b8" font-size="10.5">#${i + 1}</text>
-                <text x="${x}" y="${y + 41}" text-anchor="middle" fill="#cbd5e1" font-size="12" font-weight="600">${esc(nd.device)}</text></g>`;
-        });
-        svg.innerHTML = out;
-        svg.querySelectorAll(".gn").forEach(g => g.onclick = () => select(Number(g.dataset.i)));
+            dyn.value = String(val);
+            dyn.textContent = `${val} log`;
+            sel.value = String(val);
+        }
     }
 
+    /* ---------- HiDPI Canvas NetworkX Graph ---------- */
+    function resizeCanvas() {
+        const rect = wrapEl.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) return;
+        viewW = rect.width;
+        viewH = rect.height;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(viewW * dpr);
+        canvas.height = Math.round(viewH * dpr);
+        canvas.style.width = `${viewW}px`;
+        canvas.style.height = `${viewH}px`;
+        scheduleDraw();
+    }
+
+    function computeLayout() {
+        nodePos = [];
+        if (!trace || !trace.nodes.length) return;
+        const N = trace.nodes.length;
+        const nodeR = N <= 16 ? 24 : N <= 32 ? 20 : 17;
+        if (N === 1) {
+            nodePos.push({ x: 0, y: 0, r: nodeR });
+            return;
+        }
+        // Adaptive non-overlapping ellipse: keep arc spacing >= 2.7 * nodeR
+        const minArc = nodeR * 2.75;
+        const aspect = 1.48;
+        const rY = Math.max(105, (N * minArc) / (2 * Math.PI * Math.sqrt(aspect)));
+        const rX = rY * aspect;
+        for (let i = 0; i < N; i++) {
+            const a = -Math.PI / 2 + (2 * Math.PI * i) / N;
+            nodePos.push({ x: rX * Math.cos(a), y: rY * Math.sin(a), r: nodeR });
+        }
+    }
+
+    function fitView() {
+        if (!nodePos.length || viewW < 20 || viewH < 20) {
+            cam = { scale: 1, tx: viewW / 2, ty: viewH / 2 };
+            scheduleDraw();
+            return;
+        }
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const p of nodePos) {
+            minX = Math.min(minX, p.x - p.r - 20);
+            maxX = Math.max(maxX, p.x + p.r + 20);
+            minY = Math.min(minY, p.y - p.r - 20);
+            maxY = Math.max(maxY, p.y + p.r + 28);
+        }
+        const bw = Math.max(1, maxX - minX);
+        const bh = Math.max(1, maxY - minY);
+        const pad = 28;
+        const s = Math.max(0.28, Math.min(1.65, Math.min((viewW - pad * 2) / bw, (viewH - pad * 2) / bh)));
+        cam.scale = s;
+        cam.tx = viewW / 2 - ((minX + maxX) / 2) * s;
+        cam.ty = viewH / 2 - ((minY + maxY) / 2) * s;
+        scheduleDraw();
+    }
+
+    function zoomAt(factor, sx = viewW / 2, sy = viewH / 2) {
+        const nextScale = Math.max(0.25, Math.min(3.0, cam.scale * factor));
+        const wx = (sx - cam.tx) / cam.scale;
+        const wy = (sy - cam.ty) / cam.scale;
+        cam.scale = nextScale;
+        cam.tx = sx - wx * nextScale;
+        cam.ty = sy - wy * nextScale;
+        scheduleDraw();
+    }
+
+    function screenToWorld(sx, sy) {
+        return { x: (sx - cam.tx) / cam.scale, y: (sy - cam.ty) / cam.scale };
+    }
+
+    function hitTestNode(sx, sy) {
+        const w = screenToWorld(sx, sy);
+        let best = -1, bestD2 = Infinity;
+        for (let i = 0; i < nodePos.length; i++) {
+            const p = nodePos[i];
+            const dx = w.x - p.x, dy = w.y - p.y;
+            const d2 = dx * dx + dy * dy;
+            const rr = (p.r + 6) * (p.r + 6);
+            if (d2 <= rr && d2 < bestD2) {
+                bestD2 = d2;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    function scheduleDraw() {
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            drawGraph();
+        });
+    }
+
+    function drawRoundRect(x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+    }
+
+    function drawGraph() {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, viewW, viewH);
+        if (!trace || !nodePos.length) {
+            ctx.fillStyle = themeColors.textSub;
+            ctx.font = "500 13px Inter, sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("Không có dữ liệu đồ thị", viewW / 2, viewH / 2);
+            return;
+        }
+
+        const focusIdx = hovered >= 0 ? hovered : selected;
+        const showBgEdges = edgeMode !== "focus";
+
+        ctx.save();
+        ctx.translate(cam.tx, cam.ty);
+        ctx.scale(cam.scale, cam.scale);
+
+        // 1) Batched background edges (single stroke call!)
+        if (showBgEdges) {
+            ctx.beginPath();
+            for (const ed of trace.edges) {
+                if (ed.from === focusIdx || ed.to === focusIdx) continue;
+                const p1 = nodePos[ed.from], p2 = nodePos[ed.to];
+                if (!p1 || !p2) continue;
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+            }
+            ctx.strokeStyle = "rgba(100, 116, 139, 0.28)";
+            ctx.lineWidth = Math.max(0.8, 1.15 / Math.sqrt(cam.scale));
+            ctx.lineCap = "round";
+            ctx.stroke();
+        }
+
+        // 2) Highlighted incident edges for active/hovered node
+        const hotEdges = adjByNode[focusIdx] || [];
+        ctx.lineCap = "round";
+        for (const ed of hotEdges) {
+            const p1 = nodePos[ed.from], p2 = nodePos[ed.to];
+            if (!p1 || !p2) continue;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.strokeStyle = hovered >= 0 && focusIdx === hovered
+                ? "rgba(52, 211, 153, 0.88)"
+                : "rgba(56, 189, 248, 0.88)";
+            ctx.lineWidth = 1.2 + ed.weight * 3.6;
+            ctx.stroke();
+        }
+
+        // 3) Weight badges (cap top 8 strongest + simple collision avoidance)
+        const placedBadges = [];
+        const badgeList = hotEdges.slice(0, 8);
+        ctx.font = "700 10.5px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const ed of badgeList) {
+            const p1 = nodePos[ed.from], p2 = nodePos[ed.to];
+            if (!p1 || !p2) continue;
+            // Stagger slightly along edge from 0.42..0.58 to minimize center pile-up
+            const t = 0.5 + (((ed.from * 7 + ed.to * 13) % 5) - 2) * 0.06;
+            let bx = p1.x + (p2.x - p1.x) * t;
+            let by = p1.y + (p2.y - p1.y) * t;
+            const bw = 38, bh = 18;
+            let collides = placedBadges.some(b => Math.abs(b.x - bx) < bw + 2 && Math.abs(b.y - by) < bh + 2);
+            if (collides) {
+                const t2 = t > 0.5 ? 0.34 : 0.66;
+                bx = p1.x + (p2.x - p1.x) * t2;
+                by = p1.y + (p2.y - p1.y) * t2;
+                collides = placedBadges.some(b => Math.abs(b.x - bx) < bw + 2 && Math.abs(b.y - by) < bh + 2);
+            }
+            if (collides) continue;
+            placedBadges.push({ x: bx, y: by });
+
+            drawRoundRect(bx - bw / 2, by - bh / 2, bw, bh, 9);
+            ctx.fillStyle = themeColors.badgeBg;
+            ctx.fill();
+            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = hovered >= 0 && focusIdx === hovered ? "#34d399" : "#38bdf8";
+            ctx.stroke();
+            ctx.fillStyle = "#e2e8f0";
+            ctx.fillText(ed.weight.toFixed(2), bx, by + 0.5);
+        }
+
+        // 4) Nodes
+        const drawDeviceLabels = cam.scale >= 0.62 || trace.nodes.length <= 20;
+        for (let i = 0; i < trace.nodes.length; i++) {
+            const nd = trace.nodes[i];
+            const p = nodePos[i];
+            const isSel = i === selected;
+            const isHov = i === hovered;
+            const ringColor = lvlColorHex(nd.level);
+            const r = isSel ? p.r + 3.5 : isHov ? p.r + 2 : p.r;
+
+            if (isSel || isHov) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
+                ctx.fillStyle = isSel ? "rgba(56, 189, 248, 0.22)" : "rgba(52, 211, 153, 0.2)";
+                ctx.fill();
+            }
+
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = themeColors.nodeFill;
+            ctx.fill();
+            ctx.lineWidth = isSel ? 3.6 : isHov ? 3 : 2.3;
+            ctx.strokeStyle = ringColor;
+            ctx.stroke();
+
+            // Rule ID + index inside circle
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = themeColors.textMain;
+            const ridFont = r >= 22 ? 9.8 : 8.6;
+            ctx.font = `700 ${ridFont}px 'JetBrains Mono', monospace`;
+            const rid = String(nd.rule_id || "");
+            ctx.fillText(rid.length > 6 ? rid.slice(0, 6) : rid, p.x, p.y - 4);
+
+            ctx.fillStyle = themeColors.textSub;
+            ctx.font = `600 ${ridFont}px Inter, sans-serif`;
+            ctx.fillText(`#${i + 1}`, p.x, p.y + 7);
+
+            if (drawDeviceLabels || isSel || isHov) {
+                ctx.fillStyle = isSel || isHov ? themeColors.textMain : themeColors.textDevice;
+                ctx.font = `${isSel ? 700 : 600} 10.5px Inter, sans-serif`;
+                const dev = String(nd.device || "");
+                ctx.fillText(dev.length > 12 ? dev.slice(0, 11) + "…" : dev, p.x, p.y + r + 11);
+            }
+        }
+
+        ctx.restore();
+    }
+
+    function updateTooltip(idx, sx, sy) {
+        if (idx < 0 || !trace || !trace.nodes[idx]) {
+            tooltipEl.classList.add("hidden");
+            return;
+        }
+        const nd = trace.nodes[idx];
+        const deg = (adjByNode[idx] || []).length;
+        tooltipEl.innerHTML = `
+            <div class="cg-tip__h">#${idx + 1} · Rule ${esc(nd.rule_id)} · L${nd.level} · ${esc(nd.device)}</div>
+            <div class="cg-tip__d">${esc((nd.description || "").slice(0, 90))}</div>
+            <div class="cg-tip__m">${timeOf(nd.time)} · ${deg} cạnh hiển thị${nd.occurrence_count > 1 ? ` · ×${nd.occurrence_count}` : ""}</div>`;
+        tooltipEl.classList.remove("hidden");
+        const tw = tooltipEl.offsetWidth || 220;
+        const th = tooltipEl.offsetHeight || 60;
+        const left = Math.min(viewW - tw - 8, Math.max(8, sx + 14));
+        const top = Math.min(viewH - th - 8, Math.max(8, sy - th / 2));
+        tooltipEl.style.left = `${left}px`;
+        tooltipEl.style.top = `${top}px`;
+    }
+
+    // Pointer interactions
+    canvas.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        isDragging = true;
+        dragMoved = false;
+        dragStart = { x: e.clientX, y: e.clientY, tx: cam.tx, ty: cam.ty };
+        canvas.setPointerCapture(e.pointerId);
+        canvas.classList.add("is-panning");
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+
+        if (isDragging) {
+            const dx = e.clientX - dragStart.x;
+            const dy = e.clientY - dragStart.y;
+            if (Math.hypot(dx, dy) > 4) dragMoved = true;
+            if (dragMoved) {
+                cam.tx = dragStart.tx + dx;
+                cam.ty = dragStart.ty + dy;
+                tooltipEl.classList.add("hidden");
+                scheduleDraw();
+                return;
+            }
+        }
+
+        const hit = hitTestNode(sx, sy);
+        if (hit !== hovered) {
+            hovered = hit;
+            canvas.classList.toggle("is-hover", hit >= 0);
+            scheduleDraw();
+        }
+        updateTooltip(hit, sx, sy);
+    });
+
+    function endDrag(e) {
+        if (!isDragging) return;
+        isDragging = false;
+        canvas.classList.remove("is-panning");
+        if (!dragMoved) {
+            const rect = canvas.getBoundingClientRect();
+            const hit = hitTestNode(e.clientX - rect.left, e.clientY - rect.top);
+            if (hit >= 0) select(hit, true);
+        }
+    }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerleave", () => {
+        if (!isDragging && hovered !== -1) {
+            hovered = -1;
+            canvas.classList.remove("is-hover");
+            tooltipEl.classList.add("hidden");
+            scheduleDraw();
+        }
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+        zoomAt(factor, sx, sy);
+    }, { passive: false });
+
+    canvas.addEventListener("dblclick", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const hit = hitTestNode(e.clientX - rect.left, e.clientY - rect.top);
+        if (hit < 0) fitView();
+    });
+
+    document.getElementById("btnZoomIn").onclick = () => zoomAt(1.25);
+    document.getElementById("btnZoomOut").onclick = () => zoomAt(1 / 1.25);
+    document.getElementById("btnZoomFit").onclick = () => fitView();
+
+    new ResizeObserver(() => resizeCanvas()).observe(wrapEl);
+
+    /* ---------- Priority Score chart ---------- */
     function renderScore() {
         const svg = document.getElementById("scoreSvg");
         const steps = trace.score_steps || [];
-        if (!steps.length) { svg.innerHTML = `<text x="320" y="110" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu tăng điểm</text>`; return; }
-        const L = 44, Rr = 18, T = 20, B = 34, W = 640, H = 220, cw = W - L - Rr, ch = H - T - B;
+        if (!steps.length) {
+            svg.innerHTML = `<text x="320" y="100" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu tăng điểm</text>`;
+            return;
+        }
+        const L = 44, Rr = 18, T = 20, B = 32, W = 640, H = 200, cw = W - L - Rr, ch = H - T - B;
         const x = i => L + (steps.length === 1 ? cw / 2 : (cw * i) / (steps.length - 1));
         const y = v => T + ch * (1 - v / 100);
         let out = "";
@@ -377,22 +936,38 @@
             const sel = s.node_index === selected;
             out += `<g class="sp" data-i="${s.node_index}" style="cursor:pointer">
                 <circle cx="${x(i)}" cy="${y(s.score)}" r="${sel ? 8 : 5.5}" fill="${sel ? "#22c55e" : "#38bdf8"}" stroke="#0b1020" stroke-width="2"/>
-                <text x="${x(i)}" y="${y(s.score) - 12}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="800">${s.score}</text>
-                <text x="${x(i)}" y="${H - 12}" text-anchor="middle" fill="${sel ? "#e2e8f0" : "#64748b"}" font-size="11" font-weight="600">+log ${s.k}</text></g>`;
+                <text x="${x(i)}" y="${y(s.score) - 12}" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="800">${s.score}</text>
+                <text class="sp-lbl" x="${x(i)}" y="${H - 10}" text-anchor="middle" fill="${sel ? "#e2e8f0" : "#64748b"}" font-size="11" font-weight="600">+log ${s.k}</text></g>`;
         });
         svg.innerHTML = out;
-        svg.querySelectorAll(".sp").forEach(g => g.onclick = () => select(Number(g.dataset.i)));
     }
 
+    function updateScoreHighlight() {
+        document.querySelectorAll("#scoreSvg .sp").forEach(g => {
+            const isSel = Number(g.dataset.i) === selected;
+            const c = g.querySelector("circle");
+            const lbl = g.querySelector(".sp-lbl");
+            if (c) { c.setAttribute("r", isSel ? "8" : "5.5"); c.setAttribute("fill", isSel ? "#22c55e" : "#38bdf8"); }
+            if (lbl) lbl.setAttribute("fill", isSel ? "#e2e8f0" : "#64748b");
+        });
+    }
+
+    document.getElementById("scoreSvg").addEventListener("click", (e) => {
+        const sp = e.target.closest(".sp");
+        if (sp) select(Number(sp.dataset.i), true);
+    });
+
+    /* ---------- Detail panel ---------- */
     function renderDetail() {
         const nd = trace.nodes[selected];
         const box = document.getElementById("detail");
         if (!nd) { box.innerHTML = `<div class="empty">Chọn một log ở cột trái hoặc một nút trên đồ thị.</div>`; return; }
         document.getElementById("detTag").textContent = `Log ${selected + 1}/${trace.nodes.length}`;
-        const mine = trace.edges.filter(e => e.from === selected || e.to === selected)
-            .sort((a, b) => b.weight - a.weight);
+        const mine = adjByNode[selected] || [];
+        const visibleEdges = showAllDetailEdges ? mine : mine.slice(0, DETAIL_EDGE_PAGE);
+        const hiddenEdgeCount = Math.max(0, mine.length - visibleEdges.length);
         const known = nd.entities.filter(t => ENTITY_COLORS[t.split(":")[0]]);
-        const sc = scoreByNode()[selected];
+        const sc = scoreMap[selected];
         box.innerHTML = `
             <div class="flow">
                 <span class="flow__step">① Log thô</span><span class="flow__arrow">→</span>
@@ -410,41 +985,63 @@
                 <div class="hash"><b>${esc(nd.fingerprint.slice(0, 16))}</b>${esc(nd.fingerprint.slice(16))}</div>
                 <div class="note">Cùng rule, agent, IP, tài khoản, tệp trong 60 giây cho cùng mã băm và được gộp thành một${nd.occurrence_count > 1 ? ` — log này đã gộp <b>${nd.occurrence_count}</b> lần lặp.` : "."}</div></div>
             <div class="dsec"><div class="dsec__t"><span class="dsec__n">4</span>Cạnh nối của log này (${mine.length})</div>
-                ${mine.map(ed => { const o = ed.from === selected ? ed.to : ed.from;
-                    return `<div class="mini-edge"><div>
+                ${visibleEdges.map(ed => { const o = ed.from === selected ? ed.to : ed.from;
+                    return `<div class="mini-edge" data-jump="${o}"><div>
                         <div style="font-weight:600;color:var(--ink)">↔ Log ${o + 1} · Rule ${esc(trace.nodes[o].rule_id)}</div>
                         <div class="chips" style="margin-top:4px">${ed.shared_entities.filter(t => ENTITY_COLORS[t.split(":")[0]]).map(chip).join("")}</div></div>
-                        <span class="mini-edge__w">${ed.weight.toFixed(2)}</span></div>`; }).join("") || '<div class="note">Log này chưa có cạnh nối.</div>'}</div>
+                        <span class="mini-edge__w">${ed.weight.toFixed(2)}</span></div>`; }).join("") || '<div class="note">Log này chưa có cạnh nối.</div>'}
+                ${hiddenEdgeCount > 0 ? `<button type="button" class="inline-more" id="btnMoreDetailEdges">Xem thêm (+${hiddenEdgeCount} cạnh)</button>` : ""}</div>
             <div class="dsec"><div class="dsec__t"><span class="dsec__n">5</span>Đóng góp vào điểm</div>
                 <div class="note" style="font-size:var(--text-xs)">${sc ? `Thêm log này, Priority Score đi từ <b>${sc.score - sc.delta}</b> lên <b style="color:var(--ok)">${sc.score}</b> (${sc.delta >= 0 ? "+" : ""}${sc.delta}).` : "Log này không nằm trong các mốc tính điểm."}</div></div>`;
     }
 
-    function renderBreakdown() {
-        const total = trace.score_components.reduce((s, c) => s + c.value, 0);
-        document.getElementById("breakdown").innerHTML = trace.score_components.map(c => `
-            <div class="wbar"><span class="wbar__label">${esc(c.label)}</span><span class="wbar__val">${c.value.toFixed(1)} / ${c.max}</span>
-            <div class="wbar__track"><div class="wbar__fill" style="width:${Math.min(100, (c.value / c.max) * 100)}%"></div></div></div>`).join("") +
-            `<div class="formula">Priority = min(100, round(W1+W2+W3+W4+W5+W6)) = min(100, round(${total.toFixed(2)})) = <b>${Math.min(100, Math.round(total))}</b></div>`;
-    }
+    document.getElementById("detail").addEventListener("click", (e) => {
+        if (e.target.closest("#btnMoreDetailEdges")) {
+            showAllDetailEdges = true;
+            renderDetail();
+            return;
+        }
+        const jump = e.target.closest(".mini-edge[data-jump]");
+        if (jump) select(Number(jump.dataset.jump), true);
+    });
 
-    function renderEdges() {
-        const rows = [...trace.edges].sort((a, b) => b.weight - a.weight).slice(0, 40);
-        if (!rows.length) { document.getElementById("edgeTable").innerHTML = `<div class="empty">Chưa có cạnh nối nào.</div>`; return; }
-        document.getElementById("edgeTable").innerHTML = `<table class="wt"><thead><tr><th>Cặp log</th><th>Thực thể dùng chung</th><th>Lý do</th><th>Trọng số</th></tr></thead><tbody>` +
-            rows.map(ed => `<tr class="${ed.from === selected || ed.to === selected ? "is-hot" : ""}">
-                <td style="white-space:nowrap">#${ed.from + 1} ↔ #${ed.to + 1}<div class="note">${esc(trace.nodes[ed.from].rule_id)} → ${esc(trace.nodes[ed.to].rule_id)}</div></td>
-                <td><div class="chips">${ed.shared_entities.filter(t => ENTITY_COLORS[t.split(":")[0]]).map(chip).join("")}</div></td>
-                <td class="note" style="margin:0">${ed.reasons.map(r => esc(r)).join(", ")}</td>
-                <td><div class="w-cell"><div class="w-cell__bar"><i style="width:${ed.weight * 100}%"></i></div><span class="w-cell__n">${ed.weight.toFixed(2)}</span></div></td></tr>`).join("") +
-            `</tbody></table>`;
-    }
+    /* ---------- toolbar handlers ---------- */
+    document.getElementById("incSelect").onchange = (e) => {
+        loadTrace(e.target.value, liveMode, { limit: currentLimit, keepSelected: false, skipFit: false });
+    };
+    document.getElementById("nodeLimitSel").onchange = (e) => {
+        const nextLimit = Number(e.target.value) || 12;
+        loadTrace(currentIncidentId, liveMode, { limit: nextLimit, keepSelected: true, skipFit: false });
+    };
+    document.getElementById("edgeModeSel").onchange = (e) => {
+        const prevApi = edgeMode === "all" ? "all" : "smart";
+        edgeMode = e.target.value;
+        const nextApi = edgeMode === "all" ? "all" : "smart";
+        if (nextApi !== prevApi) {
+            loadTrace(currentIncidentId, liveMode, { limit: currentLimit, keepSelected: true, skipFit: true });
+        } else {
+            scheduleDraw();
+        }
+    };
 
     /* ---------- boot ---------- */
     (async () => {
-        const live = await loadList();
-        const sel = document.getElementById("incSelect");
-        sel.onchange = () => loadTrace(sel.value, live);
-        loadTrace(sel.value, live);
+        refreshThemeColors();
+        resizeCanvas();
+        const want = new URLSearchParams(location.search).get("incident");
+        if (want) {
+            // Parallel boot when deep-linking directly to an incident
+            liveMode = true;
+            const [, listRes] = await Promise.all([
+                loadTrace(want, true, { limit: currentLimit }),
+                loadList(want),
+            ]);
+            liveMode = listRes.live;
+        } else {
+            const listRes = await loadList(null);
+            liveMode = listRes.live;
+            await loadTrace(listRes.id, liveMode, { limit: currentLimit });
+        }
     })();
 })();
 </script>

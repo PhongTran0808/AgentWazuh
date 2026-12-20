@@ -821,6 +821,104 @@ class TimeSeriesStorage:
             logger.error(f"[TimescaleDB] query_incidents error: {exc}")
             return []
 
+    def query_incident_summaries(
+        self,
+        start_ts: Optional[datetime] = None,
+        end_ts: Optional[datetime] = None,
+        min_priority: Optional[int] = None,
+        search: Optional[str] = None,
+        limit: int = 60,
+        min_alerts: int = 2,
+    ) -> List[Dict[str, Any]]:
+        """Query compact incident metadata without fetching heavy JSONB payloads."""
+        if not self.init_schema() or self.pool is None:
+            return []
+
+        involved_expr = """COALESCE(
+            CASE WHEN (payload->>'involved_alerts') ~ '^[0-9]+$'
+                 THEN NULLIF((payload->>'involved_alerts')::int, 0)
+                 ELSE NULL END,
+            CASE WHEN jsonb_typeof(payload->'alerts') = 'array'
+                 THEN jsonb_array_length(payload->'alerts')
+                 ELSE NULL END,
+            alert_count
+        )"""
+
+        clauses: List[str] = []
+        params: List[Any] = []
+        if start_ts is not None:
+            clauses.append("last_seen >= %s")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("first_seen <= %s")
+            params.append(end_ts)
+        if min_priority is not None:
+            clauses.append("priority_score >= %s")
+            params.append(int(min_priority))
+        if min_alerts and int(min_alerts) > 1:
+            clauses.append(f"{involved_expr} >= %s")
+            params.append(int(min_alerts))
+        if search and search.strip():
+            like_pattern = f"%{search.strip()}%"
+            clauses.append(
+                "("
+                "incident_id ILIKE %s OR "
+                "COALESCE(entity, '') ILIKE %s OR "
+                "array_to_string(devices, ' ') ILIKE %s OR "
+                "array_to_string(source_ips, ' ') ILIKE %s OR "
+                "array_to_string(mitre_techniques, ' ') ILIKE %s"
+                ")"
+            )
+            params.extend([like_pattern] * 5)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+
+        try:
+            with self.pool.connection() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        incident_id,
+                        group_id,
+                        entity,
+                        priority_score,
+                        risk_score,
+                        confidence_score,
+                        alert_count,
+                        {involved_expr} AS involved_alerts,
+                        first_seen,
+                        last_seen,
+                        is_frozen
+                    FROM correlated_incidents
+                    {where_sql}
+                    ORDER BY priority_score DESC, last_seen DESC
+                    LIMIT %s;
+                    """,
+                    params,
+                ).fetchall()
+            results: List[Dict[str, Any]] = []
+            for row in rows:
+                results.append({
+                    "incident_id": row[0],
+                    "group_id": row[1],
+                    "entity": row[2] or "",
+                    "priority_score": int(row[3] or 0),
+                    "risk_score": int(row[4] or 0),
+                    "confidence_score": int(row[5] or 0),
+                    "alert_count": int(row[6] or 0),
+                    "involved_alerts": int(row[7] or 0),
+                    "first_seen": row[8].isoformat() if row[8] else None,
+                    "last_seen": row[9].isoformat() if row[9] else None,
+                    "is_frozen": bool(row[10]),
+                    "storage_source": "timescaledb",
+                })
+            return results
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error(f"[TimescaleDB] query_incident_summaries error: {exc}")
+            return []
+
     def count_incidents(self) -> int:
         if not self.init_schema() or self.pool is None:
             return 0

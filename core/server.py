@@ -2149,26 +2149,168 @@ async def retrieve_correlated_groups(
     return results[: max(1, min(int(limit), 500))]
 
 
+def _project_incident_summary(grp: Dict[str, Any]) -> Dict[str, Any]:
+    """Project a full incident dict into lightweight summary fields."""
+    raw_involved = grp.get("involved_alerts")
+    if isinstance(raw_involved, (int, float)) and int(raw_involved) > 0:
+        involved = int(raw_involved)
+    elif isinstance(grp.get("alerts"), list) and grp.get("alerts"):
+        involved = len(grp["alerts"])
+    else:
+        involved = int(grp.get("alert_count") or 0)
+    time_span = grp.get("time_span") or {}
+    return {
+        "incident_id": grp.get("incident_id") or grp.get("group_id"),
+        "group_id": grp.get("group_id") or grp.get("incident_id"),
+        "entity": grp.get("entity") or "",
+        "priority_score": int(grp.get("priority_score") or grp.get("risk_score") or 0),
+        "risk_score": int(grp.get("risk_score") or grp.get("priority_score") or 0),
+        "confidence_score": int(grp.get("confidence_score") or 0),
+        "alert_count": int(grp.get("alert_count") or involved),
+        "involved_alerts": involved,
+        "first_seen": grp.get("first_seen") or time_span.get("start"),
+        "last_seen": grp.get("last_seen") or time_span.get("end"),
+        "is_frozen": bool(grp.get("is_frozen", False)),
+        "storage_source": grp.get("storage_source") or "fallback",
+    }
+
+
+@app.get("/api/wazuh/alerts/correlated/summary")
+async def get_correlated_alerts_summary(
+    range_param: Optional[str] = Query("24h", alias="range"),
+    limit: int = Query(60, ge=1, le=200),
+    min_alerts: int = Query(2, ge=1, le=50),
+    session: str = Depends(require_authenticated_session),
+):
+    """Lightweight incident list for /correlation-graph without heavy JSONB payloads or live OpenSearch fan-out."""
+    start_dt, end_dt, effective_hours, range_key, _ = _parse_timeline_window(range_param=range_param)
+    cache_key = f"{RedisCoordinator.CORRELATED_CACHE_PREFIX}summary:{range_key}:{limit}:{min_alerts}"
+    loop = asyncio.get_event_loop()
+
+    if storage_backend.redis.connected:
+        cached = await loop.run_in_executor(None, lambda: storage_backend.redis.get_json(cache_key))
+        if isinstance(cached, dict) and isinstance(cached.get("groups"), list):
+            return cached
+
+    items: List[Dict[str, Any]] = []
+    src_label = "timescaledb"
+
+    if storage_backend.tsdb.connected:
+        items = await loop.run_in_executor(
+            None,
+            lambda: storage_backend.tsdb.query_incident_summaries(
+                start_ts=start_dt,
+                end_ts=end_dt,
+                limit=limit,
+                min_alerts=min_alerts,
+            ),
+        )
+        if not items and start_dt is not None:
+            items = await loop.run_in_executor(
+                None,
+                lambda: storage_backend.tsdb.query_incident_summaries(
+                    limit=limit,
+                    min_alerts=min_alerts,
+                ),
+            )
+            if items:
+                src_label = "timescaledb_recent"
+
+    if not items:
+        local_snaps = _load_local_snapshot_incidents()
+        if local_snaps:
+            projected = [_project_incident_summary(g) for g in local_snaps]
+            items = [x for x in projected if x["involved_alerts"] >= min_alerts][:limit]
+            src_label = "local_snapshots"
+        else:
+            fallback_groups = await retrieve_correlated_groups(
+                start_dt=start_dt,
+                end_dt=end_dt,
+                hours_back=effective_hours,
+                source="auto",
+                limit=limit,
+                range_key=range_key,
+            )
+            projected = [_project_incident_summary(g) for g in fallback_groups]
+            items = [x for x in projected if x["involved_alerts"] >= min_alerts][:limit]
+            src_label = "live_fallback"
+
+    payload = {
+        "status": "success",
+        "count": len(items),
+        "groups": items,
+        "source": src_label,
+    }
+    if storage_backend.redis.connected and items:
+        await loop.run_in_executor(
+            None, lambda: storage_backend.redis.set_json(cache_key, payload, ttl_seconds=20)
+        )
+    return payload
+
+
 @app.get("/api/wazuh/alerts/correlated/{incident_id}/trace")
 async def get_correlation_trace(
     incident_id: str,
+    limit: int = Query(12, ge=2, le=80),
+    edge_mode: str = Query("smart"),
     session: str = Depends(require_authenticated_session),
 ):
     """Trace one incident: raw log -> entities -> SHA-256 fingerprint -> weighted edges -> score growth."""
     from services.correlation_trace import build_correlation_trace
 
-    groups = await retrieve_correlated_groups(
-        hours_back=720, search=incident_id, source="auto", limit=500, range_key="30d",
-    )
-    group = next((g for g in groups if g.get("incident_id") == incident_id), None)
+    mode = edge_mode if edge_mode in ("smart", "all") else "smart"
+    cache_key = f"{RedisCoordinator.CORRELATED_CACHE_PREFIX}trace:{incident_id}:{limit}:{mode}"
+    loop = asyncio.get_event_loop()
+
+    if storage_backend.redis.connected:
+        cached = await loop.run_in_executor(None, lambda: storage_backend.redis.get_json(cache_key))
+        if isinstance(cached, dict) and isinstance(cached.get("trace"), dict):
+            return cached
+
+    group: Optional[Dict[str, Any]] = None
+    if storage_backend.tsdb.connected:
+        group = await loop.run_in_executor(
+            None, lambda: storage_backend.tsdb.get_incident_by_id(incident_id)
+        )
+    if group is None:
+        group = await loop.run_in_executor(
+            None, lambda: _get_or_create_incident_snapshot(incident_id, None)
+        )
+    if group is None:
+        groups = await retrieve_correlated_groups(
+            hours_back=24, search=incident_id, source="auto", limit=50, range_key="24h",
+        )
+        group = next(
+            (g for g in groups if g.get("incident_id") == incident_id or g.get("group_id") == incident_id),
+            None,
+        )
+    if group is None:
+        groups = await retrieve_correlated_groups(
+            hours_back=720, search=incident_id, source="db", limit=50, range_key="30d",
+        )
+        group = next(
+            (g for g in groups if g.get("incident_id") == incident_id or g.get("group_id") == incident_id),
+            None,
+        )
     if group is None:
         raise HTTPException(status_code=404, detail=f"Không tìm thấy sự cố {incident_id}.")
-    loop = asyncio.get_event_loop()
+
     trace = await loop.run_in_executor(
         None,
-        lambda: build_correlation_trace(group, assistant.mitre_mappings, load_known_devices_dict()),
+        lambda: build_correlation_trace(
+            group,
+            assistant.mitre_mappings,
+            load_known_devices_dict(),
+            max_nodes=limit,
+            edge_mode=mode,
+        ),
     )
-    return {"status": "success", "trace": trace}
+    payload = {"status": "success", "trace": trace}
+    if storage_backend.redis.connected:
+        await loop.run_in_executor(
+            None, lambda: storage_backend.redis.set_json(cache_key, payload, ttl_seconds=60)
+        )
+    return payload
 
 
 @app.get("/api/wazuh/alerts/correlated")

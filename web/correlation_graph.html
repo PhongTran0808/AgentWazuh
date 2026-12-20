@@ -1,264 +1,452 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AgentWazuh — Thực Thể & Tăng Điểm</title>
-<style>
-  :root {
-    --bg: #0b1020; --panel: #11182c; --panel-2: #16203a; --border: #253457;
-    --text: #eef2ff; --muted: #93a4c7; --accent: #38bdf8; --ok: #22c55e; --bad: #ef4444;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg); color: var(--text); padding: 16px 20px; min-height: 100vh;
-  }
-  header {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-    margin-bottom: 14px;
-  }
-  h1 { font-size: 18px; font-weight: 700; }
-  .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  button {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 7px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
-  }
-  button:hover { border-color: var(--accent); }
-  button.active { background: #0f3b5c; border-color: var(--accent); }
-  button.play { background: #1d4ed8; border-color: #3b82f6; }
-  .grid {
-    display: grid; grid-template-columns: 320px 1fr; gap: 14px;
-  }
-  .right { display: flex; flex-direction: column; gap: 14px; }
-  .card {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
-  }
-  .title {
-    font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
-    color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between;
-  }
-  .tok-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 7px 9px; margin-bottom: 6px; border-radius: 7px;
-    background: var(--panel-2); border-left: 4px solid var(--accent);
-  }
-  .tok-key { font-family: ui-monospace, monospace; font-size: 12px; font-weight: 700; white-space: nowrap; }
-  .chips { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
-  .chip {
-    font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700;
-    padding: 2px 6px; border-radius: 999px; border: 1px solid currentColor;
-  }
-  .chip.new { box-shadow: 0 0 8px currentColor; }
-  .chip.junk { color: #fca5a5; border-color: #ef444488; text-decoration: line-through; }
-  svg { width: 100%; display: block; }
-  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; }
-  th { color: var(--muted); font-weight: 700; font-size: 11.5px; text-transform: uppercase; }
-  td.mono { font-family: ui-monospace, monospace; font-weight: 700; }
-  td.num { text-align: right; font-weight: 800; color: var(--ok); }
-  tr.curr td { background: rgba(56,189,248,0.12); }
-  .steps { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .dot {
-    width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border);
-    display: grid; place-items: center; font-size: 12px; font-weight: 700; cursor: pointer;
-    color: var(--muted); background: var(--panel-2);
-  }
-  .dot.done { background: #14532d; border-color: var(--ok); color: #dcfce7; }
-  .dot.curr { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
-  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AgentWazuh — Truy vết tương quan</title>
+    <meta name="description" content="Truy vết một sự cố: log thô, thực thể, mã băm SHA-256, đồ thị NetworkX, trọng số nối cạnh và quá trình tăng Priority Score.">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <link rel="stylesheet" href="/static/tokens.css">
+    <link rel="stylesheet" href="/static/shell.css">
+    <link rel="stylesheet" href="/static/components.css">
+    <script src="/static/shell.js" defer></script>
+
+    <style>
+        .cg { display: flex; flex-direction: column; gap: var(--space-xs); min-height: 0; }
+        .cg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+        .cg-bar select { min-width: 360px; }
+        .cg-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+                   border: 1px solid var(--rule); background: var(--paper-2); font-size: var(--text-xs); color: var(--ink-2); }
+        .cg-pill strong { color: var(--ink); font-family: var(--font-mono); }
+        .cg-pill--demo { border-color: var(--medium); color: var(--medium); }
+        .cg-pill--live { border-color: var(--ok); color: var(--ok); }
+        .cg-grid { display: grid; grid-template-columns: 300px minmax(420px, 1fr) 400px; gap: var(--space-xs); min-height: 620px; }
+        .cg-card { background: var(--paper-2); border: 1px solid var(--rule); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+        .cg-card__head { padding: 10px 14px; border-bottom: 1px solid var(--rule-soft); font-size: var(--text-xs); font-weight: 700;
+                         letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .cg-card__body { padding: 10px 12px; overflow: auto; min-height: 0; flex: 1; }
+        .cg-hint { font-size: var(--text-2xs); font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--ink-3); }
+
+        /* log timeline */
+        .tl-item { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; padding: 8px 8px; border-radius: 8px; cursor: pointer;
+                   border: 1px solid transparent; align-items: start; }
+        .tl-item:hover { background: var(--paper-3); }
+        .tl-item.is-sel { background: var(--accent-soft); border-color: var(--accent-line); }
+        .tl-idx { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700;
+                  background: var(--paper-3); color: var(--ink-2); font-family: var(--font-mono); }
+        .tl-title { font-size: var(--text-sm); font-weight: 600; color: var(--ink); line-height: 1.3; }
+        .tl-meta { font-size: var(--text-2xs); color: var(--ink-3); margin-top: 2px; font-family: var(--font-mono); }
+        .lvl { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; font-family: var(--font-mono); }
+        .lvl--critical { background: var(--critical-soft); color: var(--critical); }
+        .lvl--high { background: var(--high-soft); color: var(--high); }
+        .lvl--medium { background: var(--medium-soft); color: var(--medium); }
+        .lvl--low { background: var(--low-soft); color: var(--low); }
+        .tl-delta { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--ok); white-space: nowrap; padding-top: 2px; }
+
+        /* center */
+        .cg-center { display: grid; grid-template-rows: 1.25fr 1fr; gap: var(--space-xs); min-height: 0; }
+        .cg-svg { width: 100%; height: 100%; display: block; }
+        .cg-svg text { font-family: var(--font-ui); }
+
+        /* detail */
+        .flow { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin-bottom: 10px; }
+        .flow__step { white-space: nowrap; padding: 3px 6px; border-radius: 6px; background: var(--paper-3); border: 1px solid var(--rule);
+                      font-size: 10.5px; font-weight: 700; color: var(--ink-2); }
+        .flow__arrow { color: var(--ink-3); font-size: 11px; }
+        .dsec { margin-bottom: 12px; }
+        .dsec__t { font-size: var(--text-xs); font-weight: 700; color: var(--ink-2); margin-bottom: 5px; display: flex; gap: 6px; align-items: center; }
+        .dsec__t i { color: var(--accent); }
+        .dsec__n { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 11px;
+                   display: grid; place-items: center; font-weight: 800; }
+        pre.rawlog { margin: 0; padding: 9px 11px; background: var(--paper-sunk); border: 1px solid var(--rule-soft); border-radius: 8px;
+                     font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; max-height: 170px; overflow: auto; }
+        .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+        .chip { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 6px; border: 1px solid currentColor;
+                background: color-mix(in oklab, currentColor 10%, transparent); }
+        .hash { font-family: var(--font-mono); font-size: 12px; padding: 8px 10px; background: var(--paper-sunk); border: 1px solid var(--rule-soft);
+                border-radius: 8px; word-break: break-all; color: var(--ink-2); }
+        .hash b { color: var(--accent); }
+        .note { font-size: var(--text-2xs); color: var(--ink-3); margin-top: 4px; line-height: 1.45; }
+        .mini-edge { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 6px 8px; border: 1px solid var(--rule-soft); border-radius: 8px; margin-bottom: 5px; font-size: var(--text-xs); }
+        .mini-edge__w { font-family: var(--font-mono); font-weight: 800; color: var(--ok); }
+
+        /* bottom */
+        .cg-bottom { display: grid; grid-template-columns: 420px 1fr; gap: var(--space-xs); }
+        .wbar { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin-bottom: 9px; align-items: end; }
+        .wbar__label { font-size: var(--text-xs); color: var(--ink-2); font-weight: 600; }
+        .wbar__val { text-align: right; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 700; color: var(--ink); }
+        .wbar__track { grid-column: 1 / -1; height: 7px; border-radius: 99px; background: var(--paper-3); overflow: hidden; }
+        .wbar__fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--ok)); }
+        .formula { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--paper-sunk); border: 1px solid var(--rule-soft);
+                   font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); }
+        .formula b { color: var(--ok); font-size: 14px; }
+        table.wt { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
+        table.wt th { text-align: left; padding: 6px 8px; color: var(--ink-3); font-size: var(--text-2xs); text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--rule); }
+        table.wt td { padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); vertical-align: middle; }
+        table.wt tr.is-hot td { background: var(--accent-soft); }
+        .w-cell { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+        .w-cell__bar { flex: 1; height: 6px; border-radius: 99px; background: var(--paper-3); overflow: hidden; }
+        .w-cell__bar i { display: block; height: 100%; background: var(--ok); }
+        .w-cell__n { font-family: var(--font-mono); font-weight: 800; color: var(--ok); width: 40px; text-align: right; }
+        .empty { color: var(--ink-3); font-size: var(--text-sm); padding: 18px 6px; text-align: center; }
+        @media (max-width: 1300px) { .cg-grid { grid-template-columns: 1fr; } .cg-bottom { grid-template-columns: 1fr; } .cg-center { grid-template-rows: 380px 260px; } }
+    </style>
 </head>
-<body>
-  <header>
-    <h1>AgentWazuh — Thực Thể, Tăng Điểm & Trọng Số</h1>
-    <div class="btns">
-      <button id="bExt" class="active">Bên ngoài (FortiGate + Web)</button>
-      <button id="bInt">Bên trong (WIN-01 + Malware)</button>
-      <button id="bPrev">◀</button>
-      <button id="bPlay" class="play">▶ Chạy</button>
-      <button id="bNext">▶</button>
+<body class="app" data-page="correlation-graph">
+
+    <header class="appbar">
+        <button type="button" class="btn btn--icon" data-rail-toggle id="btn-rail-toggle"
+                aria-label="Thu gọn thanh điều hướng" aria-expanded="true" title="Thu gọn điều hướng">
+            <i class="fa-solid fa-bars"></i>
+        </button>
+
+        <a class="brandmark" href="/dashboard" aria-label="AgentWazuh — trang chủ">
+            <span class="brandmark__mark"><i class="fa-solid fa-shield-halved"></i></span>
+            <span class="brandmark__text">
+                <strong>AgentWazuh</strong>
+                <small>SOC Incident Assistant</small>
+            </span>
+        </a>
+        <span class="appbar__divider" aria-hidden="true"></span>
+        <span class="appbar__page">Truy vết tương quan</span>
+
+        <span class="spacer"></span>
+
+        <div class="header-status">
+            <span class="status-indicator online" id="hdr-conn-dot"></span>
+            <span class="status-text" id="status-host">Wazuh Server: —</span>
+        </div>
+
+        <button type="button" class="btn btn--icon" data-palette-open aria-label="Bảng lệnh (Ctrl+K)" title="Bảng lệnh · Ctrl+K">
+            <i class="fa-solid fa-magnifying-glass"></i>
+        </button>
+        <a class="btn btn--ghost" href="/dashboard" title="Quay lại bảng điều khiển">
+            <i class="fa-solid fa-arrow-left"></i><span>Quay lại bảng điều khiển</span>
+        </a>
+    </header>
+
+    <div class="shell">
+        <nav class="rail" id="app-rail" aria-label="Điều hướng chính">
+            <div class="rail__group eyebrow">Điều hướng</div>
+            <a class="rail__link" href="/dashboard">
+                <i class="fa-solid fa-gauge-high"></i><span>Bảng điều khiển</span>
+            </a>
+            <a class="rail__link" href="/network-map">
+                <i class="fa-solid fa-network-wired"></i><span>Sơ đồ mạng</span>
+            </a>
+            <a class="rail__link is-active" href="/correlation-graph" aria-current="page">
+                <i class="fa-solid fa-diagram-project"></i><span>Đồ thị NetworkX</span>
+            </a>
+            <a class="rail__link" href="/device-inventory">
+                <i class="fa-solid fa-server"></i><span>Thiết bị</span>
+            </a>
+            <a class="rail__link" href="/api-inspector">
+                <i class="fa-solid fa-satellite-dish"></i><span>Gói tin API</span>
+            </a>
+        </nav>
+
+        <main class="workspace">
+            <div class="cg">
+
+                <div class="cg-bar">
+                    <select id="incSelect" class="input" aria-label="Chọn sự cố"></select>
+                    <span class="cg-pill" id="pPrio">Priority <strong>—</strong></span>
+                    <span class="cg-pill" id="pEvid">Bằng chứng <strong>—</strong></span>
+                    <span class="cg-pill" id="pNodes">Log <strong>—</strong></span>
+                    <span class="cg-pill" id="pEdges">Cạnh nối <strong>—</strong></span>
+                    <span class="cg-pill" id="pSrc">—</span>
+                </div>
+
+                <div class="cg-grid">
+                    <!-- LEFT: logs that make the alert -->
+                    <section class="cg-card">
+                        <div class="cg-card__head"><span>Log tạo nên sự cố</span><span class="cg-hint">xếp theo thời gian</span></div>
+                        <div class="cg-card__body" id="tlList"></div>
+                    </section>
+
+                    <!-- CENTER: NetworkX graph + score growth -->
+                    <div class="cg-center">
+                        <section class="cg-card">
+                            <div class="cg-card__head"><span>Đồ thị NetworkX</span><span class="cg-hint">nút = log · cạnh = thực thể dùng chung · độ dày = trọng số</span></div>
+                            <div class="cg-card__body" style="padding:4px;"><svg id="graphSvg" class="cg-svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet"></svg></div>
+                        </section>
+                        <section class="cg-card">
+                            <div class="cg-card__head"><span>Priority Score tăng theo từng log</span><span class="cg-hint">tính lại bằng score_priority() sau mỗi log</span></div>
+                            <div class="cg-card__body" style="padding:4px;"><svg id="scoreSvg" class="cg-svg" viewBox="0 0 640 220" preserveAspectRatio="xMidYMid meet"></svg></div>
+                        </section>
+                    </div>
+
+                    <!-- RIGHT: from raw log to score -->
+                    <section class="cg-card">
+                        <div class="cg-card__head"><span>Từ log thô đến điểm số</span><span class="cg-hint" id="detTag"></span></div>
+                        <div class="cg-card__body" id="detail"></div>
+                    </section>
+                </div>
+
+                <div class="cg-bottom">
+                    <section class="cg-card">
+                        <div class="cg-card__head"><span>Cấu thành Priority Score</span></div>
+                        <div class="cg-card__body" id="breakdown"></div>
+                    </section>
+                    <section class="cg-card">
+                        <div class="cg-card__head"><span>Bảng trọng số nối cạnh</span><span class="cg-hint">W = Σ trọng số thực thể × suy giảm thời gian</span></div>
+                        <div class="cg-card__body" id="edgeTable" style="padding:0;"></div>
+                    </section>
+                </div>
+            </div>
+        </main>
     </div>
-  </header>
-
-  <div class="grid">
-    <aside class="card">
-      <div class="title"><span>9 Mã Thực Thể</span><span style="color:var(--ok)">● Khớp</span></div>
-      <div id="tokList"></div>
-      <div class="title" style="margin-top:10px;"><span>Đã lọc bỏ</span><span style="color:var(--bad)">✕</span></div>
-      <div class="chips" style="justify-content:flex-start;">
-        <span class="chip junk">0.0.0.0</span>
-        <span class="chip junk">127.0.0.1</span>
-        <span class="chip junk">::1</span>
-        <span class="chip junk">system</span>
-        <span class="chip junk">root</span>
-        <span class="chip junk">unknown</span>
-      </div>
-    </aside>
-
-    <main class="right">
-      <section class="card">
-        <div class="title">
-          <span>Biểu Đồ Tăng Điểm Ưu Tiên (Priority Score)</span>
-          <span id="scoreNow" style="color:var(--accent);font-size:14px;">0 / 100</span>
-        </div>
-        <svg id="chartSvg" viewBox="0 0 720 210"></svg>
-        <div class="steps" id="stepDots"></div>
-      </section>
-
-      <section class="card">
-        <div class="title">
-          <span>Bảng Trọng Số Nối Cạnh</span>
-          <span id="incId" style="font-family:monospace;color:var(--accent);"></span>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Bước</th>
-              <th>Cặp cảnh báo</th>
-              <th>Thực thể khớp</th>
-              <th style="text-align:right;">Trọng số</th>
-            </tr>
-          </thead>
-          <tbody id="weightBody"></tbody>
-        </table>
-      </section>
-    </main>
-  </div>
 
 <script>
-const META = [
-  { key: "ip:",       color: "#38bdf8" },
-  { key: "agent:",    color: "#34d399" },
-  { key: "agent-id:", color: "#2dd4bf" },
-  { key: "user:",     color: "#fbbf24" },
-  { key: "host:",     color: "#a78bfa" },
-  { key: "file:",     color: "#fb923c" },
-  { key: "stem:",     color: "#f472b6" },
-  { key: "hash:",     color: "#f87171" },
-  { key: "domain:",   color: "#818cf8" },
-];
+(() => {
+    const ENTITY_COLORS = {
+        "ip": "#38bdf8", "agent": "#34d399", "agent-id": "#2dd4bf", "user": "#fbbf24", "host": "#a78bfa",
+        "file": "#fb923c", "stem": "#f472b6", "hash": "#f87171", "domain": "#818cf8"
+    };
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const lvlClass = l => l >= 12 ? "critical" : l >= 8 ? "high" : l >= 5 ? "medium" : "low";
+    const lvlColor = l => l >= 12 ? "var(--critical)" : l >= 8 ? "var(--high)" : l >= 5 ? "var(--medium)" : "var(--low)";
+    const entColor = tok => ENTITY_COLORS[tok.split(":")[0]] || "#94a3b8";
+    const chip = tok => `<span class="chip" style="color:${entColor(tok)}">${esc(tok)}</span>`;
+    const timeOf = t => { const d = new Date(t); return isNaN(d) ? esc(t || "") : d.toLocaleTimeString("vi-VN", { hour12: false }); };
 
-const DATA = {
-  external: {
-    id: "INC-ACDE9B6ECB3E",
-    steps: [
-      { label: "B1 · 100105", score: 18, tokens: ["ip:203.0.113.10", "host:FGT-SOC", "agent-id:000"] },
-      { label: "B2 · 100106", score: 42, tokens: ["ip:203.0.113.10", "agent:WEB-01", "agent-id:002", "host:web-01"] },
-      { label: "B3 · 100102", score: 65, tokens: ["ip:203.0.113.10", "agent:WEB-01", "user:admin", "file:portal_access.log", "stem:portal_access"] },
-      { label: "B4 · 100111", score: 81, tokens: ["ip:203.0.113.10", "agent:WEB-01", "user:admin", "domain:web.dmz.local"] },
-    ],
-    weights: [
-      { step: 2, pair: "100105 ↔ 100106", key: "ip:203.0.113.10", w: "+0.50" },
-      { step: 3, pair: "100106 ↔ 100102", key: "ip + agent:WEB-01", w: "+0.85" },
-      { step: 3, pair: "100105 ↔ 100102", key: "ip:203.0.113.10 (×0.96)", w: "+0.48" },
-      { step: 4, pair: "100102 ↔ 100111", key: "user:admin + ip", w: "+0.90" },
-      { step: 4, pair: "100106 ↔ 100111", key: "agent:WEB-01 (×0.92)", w: "+0.72" },
-    ]
-  },
-  internal: {
-    id: "INC-AF41F49FB20A",
-    steps: [
-      { label: "B1 · 100051", score: 24, tokens: ["agent:WIN-01", "agent-id:001", "user:nhanvien", "file:safe-file.zip", "stem:safe-file", "domain:gofile.io"] },
-      { label: "B2 · 554",    score: 58, tokens: ["agent:WIN-01", "host:WIN-01", "file:safe-file.txt", "stem:safe-file", "hash:44d88612..."] },
-      { label: "B3 · 100050", score: 79, tokens: ["agent:WIN-01", "file:safe-file.txt", "stem:safe-file", "hash:44d88612..."] },
-      { label: "B4 · 100105", score: 91, tokens: ["ip:10.10.10.10", "host:FGT-SOC", "domain:gofile.io"] },
-    ],
-    weights: [
-      { step: 2, pair: "100051 ↔ 554",    key: "stem:safe-file + agent", w: "+0.78" },
-      { step: 3, pair: "554 ↔ 100050",    key: "hash:44d88612...", w: "+0.95" },
-      { step: 3, pair: "100051 ↔ 100050", key: "stem:safe-file (×0.95)", w: "+0.62" },
-      { step: 4, pair: "100051 ↔ 100105", key: "domain:gofile.io", w: "+0.55" },
-      { step: 4, pair: "100050 ↔ 100105", key: "WIN-01 → FGT-SOC", w: "+0.52" },
-    ]
-  }
-};
+    let trace = null, selected = 0;
 
-let key = "external", step = 4, timer = null;
-
-function render() {
-  const sc = DATA[key];
-  const visible = sc.steps.slice(0, step);
-  const newest = new Set(sc.steps[step - 1].tokens);
-
-  // 1. 9 Entity Tokens
-  const map = {}; META.forEach(m => map[m.key] = new Set());
-  visible.forEach(s => s.tokens.forEach(t => {
-    const m = META.find(x => t.startsWith(x.key));
-    if (m) map[m.key].add(t.slice(m.key.length));
-  }));
-  document.getElementById("tokList").innerHTML = META.map(m => {
-    const vals = Array.from(map[m.key]);
-    const chips = vals.length
-      ? vals.map(v => `<span class="chip ${newest.has(m.key + v) ? 'new' : ''}" style="color:${m.color}">${v}</span>`).join("")
-      : `<span style="color:#475569;font-size:11px;">—</span>`;
-    return `<div class="tok-row" style="border-left-color:${m.color}">
-      <span class="tok-key" style="color:${m.color}">${m.key}</span>
-      <div class="chips">${chips}</div>
-    </div>`;
-  }).join("");
-
-  // 2. Score Growth Line Chart
-  const svg = document.getElementById("chartSvg");
-  const padL = 48, padR = 26, padT = 22, padB = 34, W = 720, H = 210;
-  const cw = W - padL - padR, ch = H - padT - padB;
-  const xPos = i => padL + (cw * i) / (sc.steps.length - 1);
-  const yPos = v => padT + ch * (1 - v / 100);
-
-  let out = "";
-  [0, 25, 50, 75, 100].forEach(g => {
-    const y = yPos(g);
-    out += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#223052" stroke-dasharray="4 4"/>`;
-    out += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">${g}</text>`;
-  });
-  const pts = visible.map((s, i) => `${xPos(i)},${yPos(s.score)}`).join(" ");
-  const area = `${xPos(0)},${yPos(0)} ${pts} ${xPos(visible.length - 1)},${yPos(0)}`;
-  out += `<polygon points="${area}" fill="#38bdf8" fill-opacity="0.14"/>`;
-  out += `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
-  sc.steps.forEach((s, i) => {
-    const x = xPos(i), y = yPos(s.score), active = i < step, curr = i === step - 1;
-    out += `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="${active ? '#cbd5e1' : '#475569'}" font-size="11" font-weight="600">${s.label}</text>`;
-    if (active) {
-      out += `<circle cx="${x}" cy="${y}" r="${curr ? 7 : 5}" fill="${curr ? '#22c55e' : '#38bdf8'}" stroke="#0b1020" stroke-width="2"/>`;
-      out += `<text x="${x}" y="${y - 12}" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">${s.score}</text>`;
+    /* ---------- sample trace (shown only when the server cannot be reached) ---------- */
+    async function sha256(text) {
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+        return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
     }
-  });
-  svg.innerHTML = out;
-  document.getElementById("scoreNow").textContent = `${sc.steps[step - 1].score} / 100`;
-  document.getElementById("incId").textContent = sc.id;
+    async function sampleTrace() {
+        const rows = [
+            ["13:35:27", "100105", 10, "Port scanning detected on FortiGate", "FGT-SOC",
+             'date=2026-12-01 time=13:35:27 devname="FGT-SOC" srcip=203.0.113.10 dstip=198.51.100.2 action="deny" service="TCP/443"',
+             ["ip:203.0.113.10", "host:fgt-soc", "agent-id:000"]],
+            ["13:35:45", "100106", 8, "Directory enumeration on web server", "WEB-01",
+             '203.0.113.10 - - [01/Dec/2026:13:35:45] "GET /admin HTTP/1.1" 404 "Kali-Audit/1.0"',
+             ["ip:203.0.113.10", "agent:web-01", "agent-id:002"]],
+            ["13:35:59", "100102", 10, "Brute-force: multiple failed logins", "WEB-01",
+             'Failed password for admin from 203.0.113.10 port 49821 ssh2',
+             ["ip:203.0.113.10", "agent:web-01", "agent-id:002", "user:admin"]],
+            ["13:37:10", "100111", 6, "AUTH_SUCCESS portal login", "WEB-01",
+             'Accepted password for admin from 203.0.113.10 port 51224 ssh2',
+             ["ip:203.0.113.10", "agent:web-01", "agent-id:002", "user:admin"]],
+        ];
+        const nodes = [];
+        for (let i = 0; i < rows.length; i++) {
+            const [t, rid, lvl, desc, dev, log, ents] = rows[i];
+            nodes.push({ index: i, id: `demo-${i + 1}`, time: `2026-12-01T${t}+07:00`, rule_id: rid, level: lvl, description: desc,
+                         device: dev, occurrence_count: 1, full_log: log, entities: ents, fingerprint: await sha256(rid + "|" + log) });
+        }
+        const edges = [
+            { from: 0, to: 1, weight: 0.5, reasons: ["shared_ip", "rule_sequence"], shared_entities: ["ip:203.0.113.10"] },
+            { from: 1, to: 2, weight: 0.94, reasons: ["shared_ip", "shared_agent"], shared_entities: ["ip:203.0.113.10", "agent:web-01", "agent-id:002"] },
+            { from: 2, to: 3, weight: 1.0, reasons: ["shared_ip", "shared_agent", "shared_user"], shared_entities: ["ip:203.0.113.10", "agent:web-01", "user:admin"] },
+            { from: 1, to: 3, weight: 0.9, reasons: ["shared_ip", "shared_agent"], shared_entities: ["ip:203.0.113.10", "agent:web-01"] },
+        ];
+        return {
+            incident_id: "INC-DEMO", priority_score: 46, evidence_coverage: 80, nodes, edges, demo: true,
+            score_steps: [32, 44, 45, 46].map((score, i) => ({ k: i + 1, node_index: i, score })),
+            score_components: [
+                { label: "W1 · Mức nghiêm trọng cao nhất", value: 30, max: 45 }, { label: "W2 · Độ phủ MITRE ATT&CK", value: 0, max: 15 },
+                { label: "W3 · Tần suất lặp (log10)", value: 3.61, max: 10 }, { label: "W4 · Mức trọng yếu tài sản", value: 2, max: 10 },
+                { label: "W5 · Độ phủ bằng chứng tương quan", value: 10, max: 10 }, { label: "W6 · Giai đoạn Kill-Chain", value: 0, max: 10 },
+            ],
+        };
+    }
 
-  // 3. Step dots
-  document.getElementById("stepDots").innerHTML = sc.steps.map((_, i) => {
-    const s = i + 1;
-    return `<div class="dot ${s === step ? 'curr' : (s < step ? 'done' : '')}" data-s="${s}">${s}</div>`;
-  }).join("");
-  document.querySelectorAll(".dot").forEach(d => {
-    d.onclick = () => { stop(); step = Number(d.dataset.s); render(); };
-  });
+    /* ---------- data loading ---------- */
+    async function getJson(url) {
+        const r = await fetch(url, { credentials: "same-origin" });
+        if (!r.ok) throw new Error(`${r.status}`);
+        return r.json();
+    }
+    async function loadList() {
+        const sel = document.getElementById("incSelect");
+        try {
+            const data = await getJson("/api/wazuh/alerts/correlated?range=24h&limit=60");
+            const groups = (data.groups || []).filter(g => (g.involved_alerts || 0) >= 2);
+            if (!groups.length) throw new Error("empty");
+            sel.innerHTML = groups.map(g =>
+                `<option value="${esc(g.incident_id)}">${esc(g.incident_id)} · Priority ${g.priority_score ?? "—"} · ${g.alert_count} cảnh báo · ${esc(g.entity || "")}</option>`).join("");
+            const want = new URLSearchParams(location.search).get("incident");
+            if (want && groups.some(g => g.incident_id === want)) sel.value = want;
+            return true;
+        } catch (e) {
+            sel.innerHTML = `<option value="demo">INC-DEMO · dữ liệu mẫu (không kết nối được server)</option>`;
+            return false;
+        }
+    }
+    async function loadTrace(id, live) {
+        if (live) {
+            try { const d = await getJson(`/api/wazuh/alerts/correlated/${encodeURIComponent(id)}/trace`); trace = d.trace; trace.demo = false; }
+            catch (e) { trace = await sampleTrace(); }
+        } else {
+            trace = await sampleTrace();
+        }
+        selected = 0;
+        renderAll();
+    }
 
-  // 4. Weight table
-  document.getElementById("weightBody").innerHTML = sc.weights
-    .filter(w => w.step <= step)
-    .map(w => `<tr class="${w.step === step ? 'curr' : ''}">
-      <td>B${w.step}</td>
-      <td class="mono">${w.pair}</td>
-      <td class="mono">${w.key}</td>
-      <td class="num">${w.w}</td>
-    </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;text-align:center;">Chưa có cạnh nối ở Bước 1</td></tr>`;
-}
+    /* ---------- render ---------- */
+    function scoreByNode() {
+        const m = {}; let prev = 0;
+        (trace.score_steps || []).forEach(s => { m[s.node_index] = { score: s.score, delta: s.score - prev }; prev = s.score; });
+        return m;
+    }
+    function renderAll() {
+        const n = trace.nodes.length, e = trace.edges.length;
+        document.getElementById("pPrio").innerHTML = `Priority <strong>${trace.priority_score ?? "—"} / 100</strong>`;
+        document.getElementById("pEvid").innerHTML = `Bằng chứng <strong>${trace.evidence_coverage != null ? trace.evidence_coverage + "%" : "—"}</strong>`;
+        document.getElementById("pNodes").innerHTML = `Log <strong>${n}</strong>`;
+        document.getElementById("pEdges").innerHTML = `Cạnh nối <strong>${e}</strong>`;
+        const src = document.getElementById("pSrc");
+        src.className = "cg-pill " + (trace.demo ? "cg-pill--demo" : "cg-pill--live");
+        src.textContent = trace.demo ? "Dữ liệu mẫu" : "Dữ liệu thật từ Wazuh";
+        renderTimeline(); renderGraph(); renderScore(); renderDetail(); renderBreakdown(); renderEdges();
+    }
+    function select(i) { selected = i; renderTimeline(); renderGraph(); renderScore(); renderDetail(); renderEdges(); }
 
-function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("bPlay").textContent = "▶ Chạy"; }
-document.getElementById("bExt").onclick = () => { stop(); key = "external"; step = 4; bExt.classList.add("active"); bInt.classList.remove("active"); render(); };
-document.getElementById("bInt").onclick = () => { stop(); key = "internal"; step = 4; bInt.classList.add("active"); bExt.classList.remove("active"); render(); };
-document.getElementById("bPrev").onclick = () => { stop(); step = Math.max(1, step - 1); render(); };
-document.getElementById("bNext").onclick = () => { stop(); step = Math.min(4, step + 1); render(); };
-document.getElementById("bPlay").onclick = () => {
-  if (timer) return stop();
-  step = 1; render();
-  document.getElementById("bPlay").textContent = "⏸ Dừng";
-  timer = setInterval(() => { if (step >= 4) return stop(); step++; render(); }, 1200);
-};
-render();
+    function renderTimeline() {
+        const sb = scoreByNode();
+        document.getElementById("tlList").innerHTML = trace.nodes.map(nd => {
+            const sc = sb[nd.index];
+            return `<div class="tl-item ${nd.index === selected ? "is-sel" : ""}" data-i="${nd.index}">
+                <span class="tl-idx">${nd.index + 1}</span>
+                <div><div class="tl-title">${esc(nd.description || "Rule " + nd.rule_id)}</div>
+                     <div class="tl-meta">${timeOf(nd.time)} · Rule ${esc(nd.rule_id)} · ${esc(nd.device)}${nd.occurrence_count > 1 ? " · ×" + nd.occurrence_count : ""}</div></div>
+                <div style="text-align:right;display:grid;gap:4px;justify-items:end;">
+                    <span class="lvl lvl--${lvlClass(nd.level)}">L${nd.level}</span>
+                    ${sc ? `<span class="tl-delta">${sc.delta >= 0 ? "+" : ""}${sc.delta} → ${sc.score}</span>` : ""}
+                </div></div>`;
+        }).join("") || `<div class="empty">Không có log trong sự cố này.</div>`;
+        document.querySelectorAll(".tl-item").forEach(el => el.onclick = () => select(Number(el.dataset.i)));
+    }
+
+    function renderGraph() {
+        const svg = document.getElementById("graphSvg");
+        const N = trace.nodes.length, cx = 320, cy = 175, R = Math.min(140, 70 + N * 18);
+        const pos = trace.nodes.map((_, i) => {
+            const a = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(N, 1);
+            return [cx + R * Math.cos(a) * 1.9, cy + R * Math.sin(a)];
+        });
+        let out = "";
+        trace.edges.forEach(ed => {
+            const [x1, y1] = pos[ed.from], [x2, y2] = pos[ed.to];
+            const hot = ed.from === selected || ed.to === selected;
+            out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${hot ? "#38bdf8" : "#475569"}" stroke-opacity="${hot ? 0.95 : 0.4}" stroke-width="${(1 + ed.weight * 4).toFixed(1)}" stroke-linecap="round"/>`;
+            if (hot) {
+                const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+                out += `<rect x="${mx - 20}" y="${my - 10}" width="40" height="19" rx="9" fill="#0f172a" stroke="#38bdf8"/>
+                        <text x="${mx}" y="${my + 4}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${ed.weight.toFixed(2)}</text>`;
+            }
+        });
+        trace.nodes.forEach((nd, i) => {
+            const [x, y] = pos[i], sel = i === selected, color = lvlColor(nd.level);
+            out += `<g class="gn" data-i="${i}" style="cursor:pointer">
+                <circle cx="${x}" cy="${y}" r="${sel ? 27 : 23}" fill="#111827" stroke="${color}" stroke-width="${sel ? 4 : 2.5}"/>
+                <text x="${x}" y="${y - 3}" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">${esc(nd.rule_id)}</text>
+                <text x="${x}" y="${y + 9}" text-anchor="middle" fill="#94a3b8" font-size="10.5">#${i + 1}</text>
+                <text x="${x}" y="${y + 41}" text-anchor="middle" fill="#cbd5e1" font-size="12" font-weight="600">${esc(nd.device)}</text></g>`;
+        });
+        svg.innerHTML = out;
+        svg.querySelectorAll(".gn").forEach(g => g.onclick = () => select(Number(g.dataset.i)));
+    }
+
+    function renderScore() {
+        const svg = document.getElementById("scoreSvg");
+        const steps = trace.score_steps || [];
+        if (!steps.length) { svg.innerHTML = `<text x="320" y="110" text-anchor="middle" fill="#64748b" font-size="13">Chưa có dữ liệu tăng điểm</text>`; return; }
+        const L = 44, Rr = 18, T = 20, B = 34, W = 640, H = 220, cw = W - L - Rr, ch = H - T - B;
+        const x = i => L + (steps.length === 1 ? cw / 2 : (cw * i) / (steps.length - 1));
+        const y = v => T + ch * (1 - v / 100);
+        let out = "";
+        [0, 25, 50, 75, 100].forEach(g => {
+            out += `<line x1="${L}" x2="${W - Rr}" y1="${y(g)}" y2="${y(g)}" stroke="#263248" stroke-dasharray="3 5"/>
+                    <text x="${L - 8}" y="${y(g) + 4}" text-anchor="end" fill="#64748b" font-size="11">${g}</text>`;
+        });
+        const pts = steps.map((s, i) => `${x(i)},${y(s.score)}`).join(" ");
+        out += `<polygon points="${x(0)},${y(0)} ${pts} ${x(steps.length - 1)},${y(0)}" fill="#38bdf8" fill-opacity="0.13"/>
+                <polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`;
+        steps.forEach((s, i) => {
+            const sel = s.node_index === selected;
+            out += `<g class="sp" data-i="${s.node_index}" style="cursor:pointer">
+                <circle cx="${x(i)}" cy="${y(s.score)}" r="${sel ? 8 : 5.5}" fill="${sel ? "#22c55e" : "#38bdf8"}" stroke="#0b1020" stroke-width="2"/>
+                <text x="${x(i)}" y="${y(s.score) - 12}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="800">${s.score}</text>
+                <text x="${x(i)}" y="${H - 12}" text-anchor="middle" fill="${sel ? "#e2e8f0" : "#64748b"}" font-size="11" font-weight="600">+log ${s.k}</text></g>`;
+        });
+        svg.innerHTML = out;
+        svg.querySelectorAll(".sp").forEach(g => g.onclick = () => select(Number(g.dataset.i)));
+    }
+
+    function renderDetail() {
+        const nd = trace.nodes[selected];
+        const box = document.getElementById("detail");
+        if (!nd) { box.innerHTML = `<div class="empty">Chọn một log ở cột trái hoặc một nút trên đồ thị.</div>`; return; }
+        document.getElementById("detTag").textContent = `Log ${selected + 1}/${trace.nodes.length}`;
+        const mine = trace.edges.filter(e => e.from === selected || e.to === selected)
+            .sort((a, b) => b.weight - a.weight);
+        const known = nd.entities.filter(t => ENTITY_COLORS[t.split(":")[0]]);
+        const sc = scoreByNode()[selected];
+        box.innerHTML = `
+            <div class="flow">
+                <span class="flow__step">① Log thô</span><span class="flow__arrow">→</span>
+                <span class="flow__step">② Thực thể</span><span class="flow__arrow">→</span>
+                <span class="flow__step">③ SHA-256</span><span class="flow__arrow">→</span>
+                <span class="flow__step">④ Cạnh nối</span><span class="flow__arrow">→</span>
+                <span class="flow__step">⑤ Điểm</span>
+            </div>
+            <div class="dsec"><div class="dsec__t"><span class="dsec__n">1</span>Log thô từ Wazuh · Rule ${esc(nd.rule_id)} · <span class="lvl lvl--${lvlClass(nd.level)}">L${nd.level}</span></div>
+                <pre class="rawlog">${esc(nd.full_log)}</pre></div>
+            <div class="dsec"><div class="dsec__t"><span class="dsec__n">2</span>Thực thể trích xuất (${known.length})</div>
+                <div class="chips">${known.map(chip).join("") || '<span class="note">Không có thực thể hợp lệ</span>'}</div>
+                <div class="note">IP rác (0.0.0.0, 127.0.0.1, ::1) và tài khoản system/root/unknown đã bị loại.</div></div>
+            <div class="dsec"><div class="dsec__t"><span class="dsec__n">3</span>Mã băm SHA-256 chống trùng lặp</div>
+                <div class="hash"><b>${esc(nd.fingerprint.slice(0, 16))}</b>${esc(nd.fingerprint.slice(16))}</div>
+                <div class="note">Cùng rule, agent, IP, tài khoản, tệp trong 60 giây cho cùng mã băm và được gộp thành một${nd.occurrence_count > 1 ? ` — log này đã gộp <b>${nd.occurrence_count}</b> lần lặp.` : "."}</div></div>
+            <div class="dsec"><div class="dsec__t"><span class="dsec__n">4</span>Cạnh nối của log này (${mine.length})</div>
+                ${mine.map(ed => { const o = ed.from === selected ? ed.to : ed.from;
+                    return `<div class="mini-edge"><div>
+                        <div style="font-weight:600;color:var(--ink)">↔ Log ${o + 1} · Rule ${esc(trace.nodes[o].rule_id)}</div>
+                        <div class="chips" style="margin-top:4px">${ed.shared_entities.filter(t => ENTITY_COLORS[t.split(":")[0]]).map(chip).join("")}</div></div>
+                        <span class="mini-edge__w">${ed.weight.toFixed(2)}</span></div>`; }).join("") || '<div class="note">Log này chưa có cạnh nối.</div>'}</div>
+            <div class="dsec"><div class="dsec__t"><span class="dsec__n">5</span>Đóng góp vào điểm</div>
+                <div class="note" style="font-size:var(--text-xs)">${sc ? `Thêm log này, Priority Score đi từ <b>${sc.score - sc.delta}</b> lên <b style="color:var(--ok)">${sc.score}</b> (${sc.delta >= 0 ? "+" : ""}${sc.delta}).` : "Log này không nằm trong các mốc tính điểm."}</div></div>`;
+    }
+
+    function renderBreakdown() {
+        const total = trace.score_components.reduce((s, c) => s + c.value, 0);
+        document.getElementById("breakdown").innerHTML = trace.score_components.map(c => `
+            <div class="wbar"><span class="wbar__label">${esc(c.label)}</span><span class="wbar__val">${c.value.toFixed(1)} / ${c.max}</span>
+            <div class="wbar__track"><div class="wbar__fill" style="width:${Math.min(100, (c.value / c.max) * 100)}%"></div></div></div>`).join("") +
+            `<div class="formula">Priority = min(100, round(W1+W2+W3+W4+W5+W6)) = min(100, round(${total.toFixed(2)})) = <b>${Math.min(100, Math.round(total))}</b></div>`;
+    }
+
+    function renderEdges() {
+        const rows = [...trace.edges].sort((a, b) => b.weight - a.weight).slice(0, 40);
+        if (!rows.length) { document.getElementById("edgeTable").innerHTML = `<div class="empty">Chưa có cạnh nối nào.</div>`; return; }
+        document.getElementById("edgeTable").innerHTML = `<table class="wt"><thead><tr><th>Cặp log</th><th>Thực thể dùng chung</th><th>Lý do</th><th>Trọng số</th></tr></thead><tbody>` +
+            rows.map(ed => `<tr class="${ed.from === selected || ed.to === selected ? "is-hot" : ""}">
+                <td style="white-space:nowrap">#${ed.from + 1} ↔ #${ed.to + 1}<div class="note">${esc(trace.nodes[ed.from].rule_id)} → ${esc(trace.nodes[ed.to].rule_id)}</div></td>
+                <td><div class="chips">${ed.shared_entities.filter(t => ENTITY_COLORS[t.split(":")[0]]).map(chip).join("")}</div></td>
+                <td class="note" style="margin:0">${ed.reasons.map(r => esc(r)).join(", ")}</td>
+                <td><div class="w-cell"><div class="w-cell__bar"><i style="width:${ed.weight * 100}%"></i></div><span class="w-cell__n">${ed.weight.toFixed(2)}</span></div></td></tr>`).join("") +
+            `</tbody></table>`;
+    }
+
+    /* ---------- boot ---------- */
+    (async () => {
+        const live = await loadList();
+        const sel = document.getElementById("incSelect");
+        sel.onchange = () => loadTrace(sel.value, live);
+        loadTrace(sel.value, live);
+    })();
+})();
 </script>
 </body>
 </html>

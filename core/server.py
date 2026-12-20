@@ -2149,6 +2149,28 @@ async def retrieve_correlated_groups(
     return results[: max(1, min(int(limit), 500))]
 
 
+@app.get("/api/wazuh/alerts/correlated/{incident_id}/trace")
+async def get_correlation_trace(
+    incident_id: str,
+    session: str = Depends(require_authenticated_session),
+):
+    """Trace one incident: raw log -> entities -> SHA-256 fingerprint -> weighted edges -> score growth."""
+    from services.correlation_trace import build_correlation_trace
+
+    groups = await retrieve_correlated_groups(
+        hours_back=720, search=incident_id, source="auto", limit=500, range_key="30d",
+    )
+    group = next((g for g in groups if g.get("incident_id") == incident_id), None)
+    if group is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy sự cố {incident_id}.")
+    loop = asyncio.get_event_loop()
+    trace = await loop.run_in_executor(
+        None,
+        lambda: build_correlation_trace(group, assistant.mitre_mappings, load_known_devices_dict()),
+    )
+    return {"status": "success", "trace": trace}
+
+
 @app.get("/api/wazuh/alerts/correlated")
 async def get_correlated_alerts(
     range_param: Optional[str] = Query(None, alias="range"),
